@@ -30,6 +30,8 @@ OpenStatement does it for free, on your own device. The web app ships with a Con
 - 📅 **Understands world formats** — `DD/MM/YYYY`, `MM/DD/YYYY`, `YYYY-MM-DD`, `05 Jan 2026`, `5. Dez.`, `1,234.56`, `1.234,56`, `1 234,56`, `12,34,567.89`, currencies with no decimals (JPY, KRW)…
 - 🗣️ **Multilingual column headers** — English, German, French, Spanish, Italian, Portuguese, Dutch.
 - ✅ **Self-checking** — uses each row's running balance to verify money in vs money out, and auto-fixes swapped columns.
+- ✅ **Adds it all up** — checks that opening balance + every transaction = closing balance to the cent, even on statements with no running-balance column.
+- ✅ **Finds the statement in a bundle** — if the PDF also contains an invoice or a bill of lading, only the statement pages are read.
 - 🧩 **Handles messy layouts** — multi-line descriptions, multi-page statements, newest-first order, rows without dates, value dates, `DR`/`CR` markers, `(brackets)` and trailing minus signs.
 - 🔑 **Password-protected PDFs** — unlock them locally (many banks send these).
 - 📤 **Exports** — CSV, Excel-friendly CSV, **OFX** and **QIF** (GnuCash, YNAB, Actual Budget, Firefly III, Quicken, MoneyMoney…), JSON.

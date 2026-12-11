@@ -1,4 +1,5 @@
 import type {
+  BalanceCheck,
   Column,
   ColumnRole,
   DateOrder,
@@ -103,6 +104,7 @@ export function parseLines(input: TextLine[], options: ParseOptions = {}): Parse
     if (countCandidates(loose) > countCandidates(lines)) lines = loose;
   }
   const isCandidate = (l: Line) => candidateDateIndex(l) >= 0;
+  lines = statementPages(lines, template, warnings);
   const candidates = lines.filter(isCandidate);
 
   if (input.length === 0 || fullText.trim().length === 0) {
@@ -297,8 +299,24 @@ export function parseLines(input: TextLine[], options: ParseOptions = {}): Parse
       `${unknownSign} transaction(s) have no money in/out marker. They are shown as money in — check the column mapping.`,
     );
   }
-  if (closingBalance !== undefined && prevBalance !== undefined && !near(closingBalance, prevBalance) && checked > 0) {
+  const runningMismatch =
+    closingBalance !== undefined && prevBalance !== undefined && !near(closingBalance, prevBalance) && checked > 0;
+  if (runningMismatch) {
     warnings.push('The closing balance does not match the last running balance. Some rows may be missing.');
+  }
+
+  // Opening balance + every transaction should equal the closing balance. This works even when the
+  // statement has no running-balance column. Summed in cents so 0.1 + 0.2 can't drift.
+  let total: BalanceCheck['total'];
+  if (openingBalance !== undefined && closingBalance !== undefined && transactions.length > 0) {
+    const cents = transactions.reduce((sum, t) => sum + Math.round(t.amount * 100), Math.round(openingBalance * 100));
+    const found = cents / 100;
+    total = { expected: closingBalance, found, matched: near(found, closingBalance) };
+    if (!total.matched && !runningMismatch) {
+      warnings.push(
+        `Opening balance plus all transactions comes to ${found.toFixed(2)}, but the statement's closing balance is ${closingBalance.toFixed(2)}. Some rows may be missing or have the wrong sign.`,
+      );
+    }
   }
 
   let confidence: number;
@@ -307,6 +325,11 @@ export function parseLines(input: TextLine[], options: ParseOptions = {}): Parse
   else if (hasDebitCredit) confidence = 0.8;
   else confidence = 0.75 * (1 - unknownSign / transactions.length);
   if (unknownSign > 0) confidence = Math.min(confidence, 1 - unknownSign / transactions.length);
+  if (total) {
+    // The totals add up to the cent: every amount and sign is accounted for.
+    if (total.matched && (checked === 0 || matched === checked)) confidence = 1;
+    else if (!total.matched) confidence = Math.min(confidence, 0.5);
+  }
 
   return {
     transactions,
@@ -318,12 +341,51 @@ export function parseLines(input: TextLine[], options: ParseOptions = {}): Parse
       columns,
       ...(openingBalance !== undefined ? { openingBalance } : {}),
       ...(closingBalance !== undefined ? { closingBalance } : {}),
-      balanceCheck: { checked, matched },
+      balanceCheck: { checked, matched, ...(total ? { total } : {}) },
       confidence: Math.round(confidence * 100) / 100,
       warnings,
     },
   };
 
+}
+
+// ---------------------------------------------------------------------------
+// Pages
+// ---------------------------------------------------------------------------
+
+/** Titles of documents that are not bank statements but get bundled with them. */
+const OTHER_DOCUMENT =
+  /\b(invoice|bill\s+of\s+lading|purchase\s+order|packing\s+(list|slip)|delivery\s+note|quotation|credit\s+note|rechnung|lieferschein|facture|factura|fattura|bon\s+de\s+livraison)\b/i;
+/** Column titles of an invoice or order table. */
+const ITEM_TABLE = /\b(qty|quantity|menge|quantit[eé]|cantidad)\b.*\b(unit\s*price|rate|price|einzelpreis|prix|precio)\b/i;
+
+/**
+ * Keep only the pages of a bank statement. PDFs sometimes bundle other documents (an invoice, a bill
+ * of lading) with the statement; their line items would otherwise be read as transactions.
+ * A page is dropped only when it clearly looks like another document and shows nothing of a
+ * statement (no transaction header, no opening or closing balance), and only when another page
+ * does look like a statement. Continuation pages without a header are kept.
+ */
+function statementPages(lines: Line[], template: Template | undefined, warnings: string[]): Line[] {
+  const pages = [...new Set(lines.map((l) => l.page))];
+  if (pages.length < 2) return lines;
+  const statement = new Set<number>();
+  const other = new Map<number, string>();
+  for (const l of lines) {
+    if (isHeaderLine(l, template) || OPENING.test(l.text) || CLOSING.test(l.text)) statement.add(l.page);
+    if (candidateDateIndex(l) >= 0 || other.has(l.page)) continue;
+    const kind = OTHER_DOCUMENT.exec(l.text)?.[0] ?? (ITEM_TABLE.test(l.text) ? 'invoice' : undefined);
+    if (kind) other.set(l.page, kind.toLowerCase().replace(/\s+/g, ' '));
+  }
+  if (statement.size === 0) return lines;
+  const dropped = pages.filter((p) => other.has(p) && !statement.has(p));
+  if (dropped.length === 0) return lines;
+  for (const p of dropped) {
+    const kind = other.get(p)!;
+    warnings.push(`Skipped page ${p}: it looks like ${/^[aeiou]/.test(kind) ? 'an' : 'a'} ${kind}, not part of the bank statement.`);
+  }
+  const drop = new Set(dropped);
+  return lines.filter((l) => !drop.has(l.page));
 }
 
 function lastAmount(line: Line): number | undefined {

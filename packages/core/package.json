@@ -1,6 +1,6 @@
 {
   "name": "openstatement",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Parse bank statement PDFs from any bank into structured transactions. Merge months, find subscriptions. Runs in the browser and Node. Exports CSV, OFX, QIF and JSON.",
   "license": "MIT",
   "author": "yuvraj-ships (https://github.com/yuvraj-ships)",

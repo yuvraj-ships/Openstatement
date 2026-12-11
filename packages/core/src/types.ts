@@ -99,6 +99,11 @@ export interface BalanceCheck {
   checked: number;
   /** Rows where previous balance + amount = balance. */
   matched: number;
+  /**
+   * Opening balance + every transaction = closing balance. Only set when the statement prints both
+   * balances, so it also works for statements without a running-balance column.
+   */
+  total?: { expected: number; found: number; matched: boolean };
 }
 
 export interface ParseResult {

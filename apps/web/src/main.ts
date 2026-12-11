@@ -228,10 +228,16 @@ function recompute() {
     meta: {
       ...first,
       columns: statements[active]!.result.meta.columns,
-      balanceCheck: statements.reduce(
-        (acc, s) => ({ checked: acc.checked + s.result.meta.balanceCheck.checked, matched: acc.matched + s.result.meta.balanceCheck.matched }),
-        { checked: 0, matched: 0 },
-      ),
+      balanceCheck: {
+        ...statements.reduce(
+          (acc, s) => ({ checked: acc.checked + s.result.meta.balanceCheck.checked, matched: acc.matched + s.result.meta.balanceCheck.matched }),
+          { checked: 0, matched: 0 },
+        ),
+        // Opening + transactions = closing only makes sense for one statement at a time.
+        ...(statements.length === 1 && statements[0]!.result.meta.balanceCheck.total
+          ? { total: statements[0]!.result.meta.balanceCheck.total }
+          : {}),
+      },
       warnings: statements.flatMap((s) => s.result.meta.warnings.map((w) => (many ? `${s.name}: ${w}` : w))),
     },
   };
@@ -323,11 +329,19 @@ function renderFigures(txs: Transaction[], currency?: string) {
 }
 
 function renderVerdict(meta: ParseResult['meta']) {
-  const { checked, matched } = meta.balanceCheck;
+  const { checked, matched, total } = meta.balanceCheck;
   let tone: 'ok' | 'warn' | 'neutral';
   let word: string;
   let detail: string;
-  if (checked > 0 && matched === checked) {
+  if (total && !total.matched) {
+    tone = 'warn';
+    word = 'CHECK ROWS';
+    detail = `Opening balance plus every transaction comes to ${total.found.toFixed(2)}, but the statement says ${total.expected.toFixed(2)}. A row may be missing or have the wrong sign.`;
+  } else if (checked === 0 && total?.matched) {
+    tone = 'ok';
+    word = 'BALANCED';
+    detail = 'Opening balance plus every transaction equals the closing balance to the cent, so every amount and its sign is confirmed.';
+  } else if (checked > 0 && matched === checked) {
     tone = 'ok';
     word = 'BALANCED';
     detail = `All ${checked} running balances add up, so every amount and its sign is confirmed.`;
@@ -340,7 +354,7 @@ function renderVerdict(meta: ParseResult['meta']) {
     word = 'UNVERIFIED';
     detail = 'No running balance to check against, so amounts couldn’t be cross-checked.';
   }
-  const label = checked > 0 ? `${matched}/${checked}` : '—';
+  const label = checked > 0 ? `${matched}/${checked}` : total?.matched ? 'TOTAL' : '—';
   $('verdict').className = `verdict ${tone}`;
   $('verdict').replaceChildren(
     svg(`<svg class="verdict-stamp" viewBox="0 0 120 120" aria-hidden="true">
@@ -357,8 +371,8 @@ function renderFiles() {
   $('files').replaceChildren(
     ...statements.map((s, i) => {
       const txs = s.result.transactions;
-      const { checked, matched } = s.result.meta.balanceCheck;
-      const ok = checked === 0 || matched === checked;
+      const { checked, matched, total } = s.result.meta.balanceCheck;
+      const ok = (checked === 0 || matched === checked) && total?.matched !== false;
       const remove = h('button', { type: 'button', className: 'file-remove', title: `Remove ${s.name}`, ariaLabel: `Remove ${s.name}` }, '×');
       remove.addEventListener('click', () => {
         statements.splice(i, 1);

@@ -21,7 +21,8 @@ toOFX(result);
 
 - Amounts are signed: positive means money in, negative means money out.
 - Dates are ISO `YYYY-MM-DD`, sorted oldest first.
-- `meta.confidence` is 1 when every running balance adds up.
+- `meta.confidence` is 1 when every running balance adds up, or when opening balance + all transactions = closing balance (`meta.balanceCheck.total`), so statements without a running-balance column are checked too.
+- PDFs that bundle other documents (an invoice, a bill of lading) with the statement: only the statement pages are read, and `meta.warnings` says which pages were skipped.
 
 Full documentation, the web app and contribution guide: see the [project README](https://github.com/yuvraj-ships/Openstatement#readme).
 
