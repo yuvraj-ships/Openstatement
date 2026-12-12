@@ -92,11 +92,11 @@ export function tesseractOcr<Canvas>({ worker, createCanvas, toImage }: Tesserac
   };
 }
 
-const sureWords = (words: OcrWord[]) => words.filter((w) => w.confidence >= 70 && /[\p{L}\d]{2}/u.test(w.text)).length;
+const sureWords = (words: OcrWord[]) => words.filter((w) => w.confidence >= 70 && /[\p{L}\d]{3}|\d[.,]\d\d/u.test(w.text)).length;
 
-/** Text lying on its side comes out as unsure fragments. An empty page has no words at all. */
+/** Text on its side comes out as a few scraps, and upside down as many unsure words. A page that is read well has plenty of sure ones. */
 function looksSideways(words: OcrWord[]): boolean {
-  return words.length >= 5 && sureWords(words) < words.length * 0.4;
+  return sureWords(words) < Math.max(8, words.length * 0.4);
 }
 
 // ---------------------------------------------------------------------------

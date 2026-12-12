@@ -1,7 +1,7 @@
 import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
 import { type Canvas, createCanvas } from '@napi-rs/canvas';
-import { PDFDocument } from 'pdf-lib';
+import { degrees, PDFDocument } from 'pdf-lib';
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { createWorker } from 'tesseract.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -118,12 +118,13 @@ describe('real scans, read with Tesseract', () => {
     expect(r.meta.confidence).toBe(1);
   }, 120_000);
 
-  it('turns a page that was scanned sideways', async () => {
+  it.each([90, 180, 270])('turns a page that was scanned at %i degrees', async (angle) => {
     const doc = await PDFDocument.load(await scanPdf(await renderSamplePdf(sample('uk-paid-in-out'))));
     const turned = await PDFDocument.create();
     const page = await turned.embedPage(doc.getPage(0));
-    const { degrees } = await import('pdf-lib');
-    turned.addPage([page.height, page.width]).drawPage(page, { x: page.height, y: 0, rotate: degrees(90) });
+    const { width: w, height: h } = page;
+    const [size, x, y]: [[number, number], number, number] = angle === 90 ? [[h, w], h, 0] : angle === 180 ? [[w, h], w, h] : [[h, w], 0, w];
+    turned.addPage(size).drawPage(page, { x, y, rotate: degrees(angle) });
     const lines = await readPdf(await turned.save(), { pdfjs: lib, ocr });
     expect(parseLines(lines).meta.balanceCheck).toMatchObject({ checked: 7, matched: 7 });
   }, 120_000);
