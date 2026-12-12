@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="Convert any bank statement PDF to CSV, OFX or QIF. Free, open source, and private — it runs in your browser and never uploads your file." />
+    <meta name="description" content="Convert any bank or credit card statement PDF to CSV, OFX or QIF. Free, open source, and private — it runs in your browser and never uploads your file." />
     <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#f3efe6" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#151412" media="(prefers-color-scheme: dark)" />
@@ -232,7 +232,7 @@ toCSV(transactions);</pre>
               <div id="categories"></div>
             </section>
             <section class="block">
-              <header class="block-head"><h2>Where it came from</h2><span class="muted mono" id="in-total"></span></header>
+              <header class="block-head"><h2 id="income-title">Where it came from</h2><span class="muted mono" id="in-total"></span></header>
               <div id="income"></div>
             </section>
           </div>
@@ -280,6 +280,13 @@ toCSV(transactions);</pre>
                     <option value="">Auto</option>
                     <option value=".">1,234.56</option>
                     <option value=",">1.234,56</option>
+                  </select>
+                </label>
+                <label>Account
+                  <select id="opt-account">
+                    <option value="">Auto</option>
+                    <option value="bank">Bank account</option>
+                    <option value="card">Credit card</option>
                   </select>
                 </label>
                 <label>Currency<input id="opt-currency" maxlength="3" placeholder="Auto" spellcheck="false" /></label>

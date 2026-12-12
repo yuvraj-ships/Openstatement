@@ -1,4 +1,5 @@
 import type {
+  AccountType,
   BalanceCheck,
   Column,
   ColumnRole,
@@ -27,6 +28,18 @@ import {
 import { NUMERIC_ROLES, roleForHeader } from './headers.js';
 import { findTemplate, matchTemplate } from './templates/index.js';
 import { categorize } from './categorize.js';
+import {
+  CARD_SUMMARY,
+  EXCHANGE_NOTE,
+  type Mark,
+  cardClosingDate,
+  cardSection,
+  isBalanceLabel,
+  looksLikeCard,
+  readMoney,
+  settleCard,
+  yearBefore,
+} from './card.js';
 
 // ---------------------------------------------------------------------------
 // Internal structures
@@ -62,6 +75,9 @@ interface Row {
   credit?: number;
   amount?: number;
   balance?: number;
+  /** The marks as printed, for credit cards. */
+  mark?: Mark;
+  balanceMark?: Mark;
   /** Sign written on the statement itself (minus, brackets, DR/CR). */
   sign: -1 | 0 | 1;
   /** Sign implied by the section the row is in ("Withdrawals", "Deposits"…). */
@@ -110,6 +126,8 @@ export function parseLines(input: TextLine[], options: ParseOptions = {}): Parse
   const isCandidate = (l: Line) => candidateDateIndex(l) >= 0;
   lines = statementPages(lines, template, warnings);
   const candidates = lines.filter(isCandidate);
+  const accountType: AccountType = options.accountType ?? (looksLikeCard(lines.filter((l) => candidateDateIndex(l) !== 0)) ? 'card' : 'bank');
+  const card = accountType === 'card';
 
   if (input.length === 0 || fullText.trim().length === 0) {
     warnings.push('No text found. This PDF may be a scanned image — OCR is not supported yet.');
@@ -117,15 +135,24 @@ export function parseLines(input: TextLine[], options: ParseOptions = {}): Parse
     warnings.push('No transaction rows found. Try picking columns manually or a different date format.');
   }
 
+  /** The card's own currency. Purchases abroad also print theirs, so leave the rows out. */
+  const cardCurrency = () =>
+    detectCurrency(
+      lines
+        .filter((l) => (!isCandidate(l) || isCardSummary(l)) && !EXCHANGE_NOTE.test(l.text))
+        .map((l) => l.text)
+        .join('\n'),
+    );
+
   // 2. Date and number formats.
   const dateOrder: DateOrder =
     options.dateOrder ?? template?.dateOrder ?? detectDateOrder(candidates.map((l) => l.cells[candidateDateIndex(l)]!.date!));
   const amountTokens = lines.flatMap((l) => l.cells.filter((c) => c.kind === 'amount').map((c) => c.text));
   const numberFormat = options.numberFormat ?? template?.numberFormat ?? detectNumberFormat(amountTokens);
-  const currency = options.currency ?? template?.currency ?? detectCurrency(fullText);
+  const currency = options.currency ?? template?.currency ?? (card ? cardCurrency() : undefined) ?? detectCurrency(fullText);
 
   // 3. Columns.
-  const headerLines = findHeaders(lines, template, isCandidate);
+  const headerLines = findHeaders(lines, template, isCandidate, accountType);
   let columnsForPage: (page: number) => Column[];
   let columns: Column[];
   if (options.columns?.length) {
@@ -150,7 +177,7 @@ export function parseLines(input: TextLine[], options: ParseOptions = {}): Parse
       return best;
     };
   } else {
-    columns = inferColumns(candidates);
+    columns = inferColumns(card ? candidates.filter((l) => !isCardSummary(l)) : candidates);
     columnsForPage = () => columns;
   }
 
@@ -162,7 +189,7 @@ export function parseLines(input: TextLine[], options: ParseOptions = {}): Parse
   let last: { row: Row; page: number; y: number } | undefined;
   const lineGap = typicalLineGap(lines);
   const headerSet = new Set<Line>();
-  for (const l of lines) if (isHeaderLine(l, template)) headerSet.add(l);
+  for (const l of lines) if (isHeaderLine(l, template, accountType)) headerSet.add(l);
 
   for (const line of lines) {
     if (headerSet.has(line)) {
@@ -175,6 +202,13 @@ export function parseLines(input: TextLine[], options: ParseOptions = {}): Parse
       continue;
     }
 
+    if (card && (isCardSummary(line) || (!isCandidate(line) && line.cells.some((c) => isBalanceLabel(c.text))))) {
+      last = undefined;
+      continue;
+    }
+    // "New Balance" is also a shoe shop.
+    const isShop = isCandidate(line) && /\bnew\s+balance\b[\W\d]*(?!(as|on|at|for|total)\b)[a-z]{2,}/i.test(wordsOf(line));
+
     if (OPENING.test(line.text)) {
       // A summary box can print both on one line: "Opening balance 150.00   Closing balance 391.25".
       const both = CLOSING.test(line.text);
@@ -184,7 +218,7 @@ export function parseLines(input: TextLine[], options: ParseOptions = {}): Parse
       last = undefined;
       continue;
     }
-    if (CLOSING.test(line.text)) {
+    if (CLOSING.test(line.text) && !isShop) {
       const amt = lastAmount(line);
       if (amt !== undefined) closingBalance = amt;
       last = undefined;
@@ -203,7 +237,13 @@ export function parseLines(input: TextLine[], options: ParseOptions = {}): Parse
 
     // Not a dated row. It may be (a) a section title, (b) a row that shares the previous date,
     // or (c) the next line of a long description.
-    if (line.cells.every((c) => c.kind === 'text')) {
+    const section = card ? cardSection(line.text) : 0;
+    if (section !== 0) {
+      sectionSign = section;
+      last = undefined;
+      continue;
+    }
+    if (!card && line.cells.every((c) => c.kind === 'text')) {
       if (SECTION_IN.test(line.text)) sectionSign = 1;
       else if (SECTION_OUT.test(line.text)) sectionSign = -1;
     }
@@ -211,6 +251,7 @@ export function parseLines(input: TextLine[], options: ParseOptions = {}): Parse
       last = undefined;
       continue;
     }
+    if (card && EXCHANGE_NOTE.test(line.text)) continue;
     const undated = buildRow(line, cols, sectionSign, last.row.date);
     if (undated && hasMoney(undated) && line.cells.some((c) => c.kind === 'text')) {
       rows.push(undated);
@@ -232,10 +273,11 @@ export function parseLines(input: TextLine[], options: ParseOptions = {}): Parse
     .filter((x): x is { r: Row; d: NonNullable<typeof x.d> } => x.d !== undefined);
   if (dated.length < rows.length) warnings.push(`${rows.length - dated.length} row(s) had an unreadable date and were skipped.`);
   const months = new Set(dated.filter((x) => x.d.year === undefined).map((x) => x.d.month));
+  const closingDate = card ? cardClosingDate(lines, dateOrder) : undefined;
   const wrapsYear = [...months].some((m) => m >= 10) && [...months].some((m) => m <= 3);
 
   let txs = dated.map(({ r, d }) => {
-    const y = d.year ?? (wrapsYear && d.month >= 7 ? year - 1 : year);
+    const y = d.year ?? (closingDate ? yearBefore(d.month, d.day, closingDate) : wrapsYear && d.month >= 7 ? year - 1 : year);
     const vd = r.valueDate ? resolveDate(r.valueDate, dateOrder) : undefined;
     return {
       row: r,
@@ -246,6 +288,15 @@ export function parseLines(input: TextLine[], options: ParseOptions = {}): Parse
 
   // 6. Newest-first statements are flipped to oldest-first.
   if (txs.length > 1 && txs[0]!.date > txs[txs.length - 1]!.date) txs = txs.reverse();
+  // Cards group payments and purchases in sections, so the rows as a whole are not in order.
+  if (card) txs = txs.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+
+  // Cards: which amounts are payments, and is a balance owed? See card.ts.
+  const settled = card ? settleCard(txs.map((t) => t.row), lines) : undefined;
+  if (settled) {
+    openingBalance = settled.opening;
+    closingBalance = settled.closing;
+  }
 
   // 7. Amounts and signs, verified against the running balance.
   const hasDebitCredit = columns.some((c) => c.role === 'debit' || c.role === 'credit');
@@ -255,10 +306,13 @@ export function parseLines(input: TextLine[], options: ParseOptions = {}): Parse
   let unknownSign = 0;
   const transactions: Transaction[] = [];
 
-  for (const { row, date, valueDate } of txs) {
+  for (const [i, { row, date, valueDate }] of txs.entries()) {
     let amount: number;
     let signKnown = true;
-    if (row.debit !== undefined || row.credit !== undefined) {
+    if (settled) {
+      amount = settled.amounts[i]!;
+      if (row.balance !== undefined) row.balance = settled.balance({ value: Math.abs(row.balance), mark: row.balanceMark });
+    } else if (row.debit !== undefined || row.credit !== undefined) {
       amount = Math.abs(row.credit ?? 0) - Math.abs(row.debit ?? 0);
     } else {
       const v = Math.abs(row.amount ?? 0);
@@ -297,18 +351,19 @@ export function parseLines(input: TextLine[], options: ParseOptions = {}): Parse
     });
   }
 
+  for (const charge of settled?.charges ?? []) {
+    const at = transactions[transactions.length - 1]!;
+    transactions.push({ date: at.date, description: charge.description, amount: charge.amount, page: at.page });
+    if (prevBalance !== undefined) prevBalance = round2(prevBalance + charge.amount);
+  }
+
   if (options.categorize !== false) {
-    for (const t of transactions) t.category = categorize(t.description, t.amount);
+    for (const t of transactions) t.category = categorize(t.description, t.amount, accountType);
   }
 
   // 8. Confidence and warnings.
   if (checked > 0 && matched < checked) {
     warnings.push(`${checked - matched} of ${checked} running balances did not add up. Please review those rows.`);
-  }
-  if (unknownSign > 0) {
-    warnings.push(
-      `${unknownSign} transaction(s) have no money in/out marker. They are shown as money in — check the column mapping.`,
-    );
   }
   const runningMismatch =
     closingBalance !== undefined && prevBalance !== undefined && !near(closingBalance, prevBalance) && checked > 0;
@@ -325,9 +380,18 @@ export function parseLines(input: TextLine[], options: ParseOptions = {}): Parse
     total = { expected: closingBalance, found, matched: near(found, closingBalance) };
     if (!total.matched && !runningMismatch) {
       warnings.push(
-        `Opening balance plus all transactions comes to ${found.toFixed(2)}, but the statement's closing balance is ${closingBalance.toFixed(2)}. Some rows may be missing or have the wrong sign.`,
+        card
+          ? `Previous balance, payments and purchases come to ${(-found).toFixed(2)} owed, but the statement's new balance is ${(-closingBalance).toFixed(2)}. Some rows may be missing or have the wrong sign.`
+          : `Opening balance plus all transactions comes to ${found.toFixed(2)}, but the statement's closing balance is ${closingBalance.toFixed(2)}. Some rows may be missing or have the wrong sign.`,
       );
     }
+  }
+
+  // No need to ask about unmarked amounts when everything adds up to the cent.
+  if (unknownSign > 0 && !total?.matched) {
+    warnings.push(
+      `${unknownSign} transaction(s) have no money in/out marker. They are shown as money in — check the column mapping.`,
+    );
   }
 
   let confidence: number;
@@ -349,6 +413,7 @@ export function parseLines(input: TextLine[], options: ParseOptions = {}): Parse
       numberFormat,
       ...(currency ? { currency } : {}),
       ...(template ? { template: template.id } : {}),
+      accountType,
       columns,
       ...(openingBalance !== undefined ? { openingBalance } : {}),
       ...(closingBalance !== undefined ? { closingBalance } : {}),
@@ -397,6 +462,11 @@ function statementPages(lines: Line[], template: Template | undefined, warnings:
   }
   const drop = new Set(dropped);
   return lines.filter((l) => !drop.has(l.page));
+}
+
+/** A card's summary box, not a purchase. Also a line of values printed under its labels. */
+function isCardSummary(line: Line): boolean {
+  return CARD_SUMMARY.test(line.text) || !line.cells.some((c) => c.kind === 'text' && /\p{L}{2}/u.test(c.text));
 }
 
 function lastAmount(line: Line): number | undefined {
@@ -508,28 +578,33 @@ function countCandidates(lines: Line[]): number {
 // Columns
 // ---------------------------------------------------------------------------
 
-function headerRoles(l: Line, template?: Template): (ColumnRole | undefined)[] {
-  return l.cells.map((c) => (c.kind === 'text' ? roleForHeader(c.text, template?.headers) : undefined));
+function headerRoles(l: Line, template?: Template, accountType?: AccountType): (ColumnRole | undefined)[] {
+  return l.cells.map((c) => (c.kind === 'text' ? roleForHeader(c.text, template?.headers, accountType) : undefined));
 }
 
-function isHeaderLine(l: Line, template?: Template): boolean {
-  if (candidateDateIndex(l) >= 0) return false;
-  const roles = headerRoles(l, template);
+function isHeaderLine(l: Line, template?: Template, accountType?: AccountType): boolean {
+  if (candidateDateIndex(l) >= 0 || (accountType === 'card' && CARD_SUMMARY.test(l.text))) return false;
+  const roles = headerRoles(l, template, accountType);
   const hasDate = roles.includes('date') || roles.includes('valueDate');
   const hasMoneyCol = roles.some((r) => r && NUMERIC_ROLES.has(r));
   const known = roles.filter(Boolean).length;
   return hasDate && hasMoneyCol && known >= 3 && known >= roles.length * 0.6;
 }
 
-function findHeaders(lines: Line[], template: Template | undefined, isCandidate: (l: Line) => boolean): Map<number, Column[]> {
+function findHeaders(
+  lines: Line[],
+  template: Template | undefined,
+  isCandidate: (l: Line) => boolean,
+  accountType: AccountType,
+): Map<number, Column[]> {
   const byPage = new Map<number, Column[]>();
   const pagesWithRows = new Set(lines.filter(isCandidate).map((l) => l.page));
   for (const l of lines) {
-    if (byPage.has(l.page) || !pagesWithRows.has(l.page) || !isHeaderLine(l, template)) continue;
-    const roles = headerRoles(l, template);
+    if (byPage.has(l.page) || !pagesWithRows.has(l.page) || !isHeaderLine(l, template, accountType)) continue;
+    const roles = headerRoles(l, template, accountType);
     const columns: Column[] = l.cells.map((c, index) => {
       const role = roles[index] ?? 'ignore';
-      return { index, role, label: c.text, x0: c.x0, x1: c.x1, numeric: NUMERIC_ROLES.has(role), source: 'header' };
+      return { index, role, label: c.text, x0: c.x0, x1: c.x1, numeric: NUMERIC_ROLES.has(role) || roles[index] === 'ignore', source: 'header' };
     });
     // Two columns both called "date": the second is the value date.
     const dates = columns.filter((c) => c.role === 'date');
@@ -706,12 +781,16 @@ function buildRow(line: Line, columns: Column[], sectionSign: -1 | 0 | 1, inheri
       const p = parseAmount(cell.text);
       if (!p) return;
       const signed = p.sign === -1 ? -p.value : p.value;
-      if (role === 'balance') row.balance = signed;
+      if (role === 'balance') {
+        row.balance = signed;
+        row.balanceMark = readMoney(cell.text)?.mark;
+      }
       else if (role === 'debit') row.debit = (row.debit ?? 0) + p.value;
       else if (role === 'credit') row.credit = (row.credit ?? 0) + p.value;
       else if (row.amount === undefined) {
         row.amount = p.value;
         if (p.sign !== 0) row.sign = p.sign;
+        row.mark = readMoney(cell.text)?.mark;
       }
       return;
     }
@@ -724,13 +803,24 @@ function buildRow(line: Line, columns: Column[], sectionSign: -1 | 0 | 1, inheri
     if (role === 'ignore' || role === 'date') return;
     if (role === 'sign') {
       const t = cell.text.trim().toUpperCase();
-      if (/^(DR|D|-|S|DEBIT)$/.test(t)) row.sign = -1;
-      else if (/^(CR|C|\+|H|CREDIT)$/.test(t)) row.sign = 1;
+      if (/^(DR|D|-|S|DEBIT)$/.test(t)) {
+        row.sign = -1;
+        row.mark = t === '-' ? 'minus' : 'out';
+      } else if (/^(CR|C|\+|H|CREDIT)$/.test(t)) {
+        row.sign = 1;
+        row.mark = 'in';
+      }
       else row.description.push(cell.text);
       return;
     }
     if (role === 'reference') {
       row.reference.push(cell.text);
+      return;
+    }
+    // "450.00   CR" with the mark set apart from its amount.
+    if (/^(cr|dr)\.?$/i.test(cell.text) && row.amount !== undefined && !row.mark && row.balance === undefined) {
+      row.mark = /^cr/i.test(cell.text) ? 'in' : 'out';
+      row.sign = row.mark === 'in' ? 1 : -1;
       return;
     }
     if (/^[-–—]+$/.test(cell.text)) return; // a dash printed in an empty column

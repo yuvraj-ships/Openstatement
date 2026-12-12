@@ -150,6 +150,30 @@ export const world: WorldCase[] = [
     ],
   },
   {
+    id: 'de-betrag-in-eur',
+    title: 'Germany: "Betrag in EUR" is a currency, not money in',
+    currency: 'EUR',
+    columns: [{ x: 30 }, { x: 110 }, { r: 560 }],
+    top: [[[30, 'Musterbank Girokonto']]],
+    pages: [
+      [
+        ['Datum', 'Verwendungszweck', 'Betrag in EUR'],
+        ['05.01.2026', 'Miete Januar', '-640,00'],
+        ['06.01.2026', 'Kreditkarte Abrechnung', '-85,10'],
+        ['15.01.2026', 'Gehalt', '2.100,00'],
+        ['', 'Anfangssaldo', '500,00'],
+        ['', 'Endsaldo', '1.874,90'],
+      ],
+    ],
+    opening: 500,
+    closing: 1874.9,
+    want: [
+      ['2026-01-05', -640, 'Miete'],
+      ['2026-01-06', -85.1, 'Kreditkarte'],
+      ['2026-01-15', 2100, 'Gehalt'],
+    ],
+  },
+  {
     id: 'it-dare-avere',
     title: 'Italy: Dare / Avere columns',
     currency: 'EUR',

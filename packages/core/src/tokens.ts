@@ -74,7 +74,7 @@ function fullYear(y: number | undefined): number | undefined {
  * with `dottedDayMonth` (see usesDottedDayMonth).
  */
 export function readDate(text: string, dottedDayMonth = false): RawDate | undefined {
-  const t = text.trim();
+  const t = text.trim().replace(/\*$/, ''); // "01/05/26*": posting date, on some card statements
   if (t.length < 3 || t.length > 20) return undefined;
 
   let m = NUMERIC_DATE.exec(t);

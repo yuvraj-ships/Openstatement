@@ -1,7 +1,7 @@
 {
   "name": "openstatement",
-  "version": "0.4.0",
-  "description": "Turn bank statement PDFs from any bank into CSV, JSON, OFX or QIF with one command, or use it as a library in the browser and Node. Nothing is uploaded.",
+  "version": "0.5.0",
+  "description": "Turn bank and credit card statement PDFs into CSV, JSON, OFX or QIF with one command, or use it as a library in the browser and Node. Nothing is uploaded.",
   "license": "MIT",
   "author": "yuvraj-ships (https://github.com/yuvraj-ships)",
   "homepage": "https://yuvraj-ships.github.io/Openstatement/",
@@ -46,7 +46,8 @@
     "budgeting",
     "privacy",
     "parser",
-    "cli"
+    "cli",
+    "credit-card"
   ],
   "scripts": {
     "build": "tsup src/index.ts --format esm,cjs --dts --clean && tsup --config tsup.cli.config.ts",

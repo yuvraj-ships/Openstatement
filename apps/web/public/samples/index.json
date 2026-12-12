@@ -1,5 +1,13 @@
 [
   {
+    "id": "us-credit-card",
+    "file": "us-credit-card.pdf",
+    "country": "US",
+    "currency": "USD",
+    "title": "Northwind Rewards (credit card)",
+    "description": "Purchases without a sign, payments with a minus, checked against the new balance"
+  },
+  {
     "id": "us-signed-amounts",
     "file": "us-signed-amounts.pdf",
     "country": "US",

@@ -5,14 +5,14 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { loadPdfJs } from '../src/cli/pdfjs.js';
 import { type Io, run, verdict } from '../src/cli/run.js';
-import { renderSamplePdf, samples } from './fixtures/samples.js';
+import { creditCard, renderSamplePdf, samples } from './fixtures/samples.js';
 
 const protectedPdf = fileURLToPath(new URL('./fixtures/protected.pdf', import.meta.url)); // password: harbour-demo
 let dir: string;
 beforeEach(() => void (dir = mkdtempSync(join(tmpdir(), 'openstatement-'))));
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-const put = async (id: string, name = `${id}.pdf`) => writeFileSync(join(dir, name), await renderSamplePdf(samples.find((s) => s.id === id)!));
+const put = async (id: string, name = `${id}.pdf`) => writeFileSync(join(dir, name), await renderSamplePdf([creditCard, ...samples].find((s) => s.id === id)!));
 const read = (name: string) => readFileSync(join(dir, name), 'utf8');
 
 async function cli(args: string[], more: Partial<Io> = {}) {
@@ -112,6 +112,27 @@ describe('several statements', () => {
   });
 });
 
+describe('credit cards', () => {
+  it('says what was spent and confirms the new balance', async () => {
+    await put('us-credit-card', 'card.pdf');
+    const r = await cli(['card.pdf', '--ofx', '--strict']);
+    expect(r.code).toBe(0);
+    expect(r.err).toContain('credit card, 8 transactions, 2026-01-04 to 2026-01-29, spent USD 621.04, paid or refunded USD 343.21');
+    expect(r.err).toContain('✓ Previous balance, payments and purchases add up to the new balance.');
+    expect(read('card.ofx')).toContain('<CREDITCARDMSGSRSV1>');
+  });
+
+  it('merges bank and card into a CSV, but not into a file that holds one account', async () => {
+    await put('us-credit-card', 'card.pdf');
+    await put('us-2026-01', 'bank.pdf');
+    const r = await cli(['card.pdf', 'bank.pdf', '--ofx']);
+    expect(r.code).toBe(2);
+    expect(r.err).toMatch(/OFX file holds one account.*--separate/);
+    expect((await cli(['card.pdf', 'bank.pdf'])).code).toBe(0);
+    expect(read('statements.csv').trim().split('\r\n')).toHaveLength(1 + 8 + 8);
+  });
+});
+
 describe('protected PDFs', () => {
   it('asks, lets you try again, and reuses the password for the next file', async () => {
     copyFileSync(protectedPdf, join(dir, 'a.pdf'));
@@ -143,6 +164,7 @@ describe('options', () => {
       [['a.pdf', '-o', 'b.pdf'], "can't be a .pdf"],
       [['a.pdf', '--date-order', 'abc'], 'DMY, MDY or YMD'],
       [['a.pdf', '--currency', 'euro'], '3-letter code'],
+      [['a.pdf', '--account', 'loan'], 'bank or card'],
     ] as const) {
       const r = await cli([...args]);
       expect([args, r.code]).toEqual([args, 2]);

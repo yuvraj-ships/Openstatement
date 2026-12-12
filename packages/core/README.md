@@ -1,6 +1,6 @@
 # openstatement
 
-Parse bank statement PDFs from **any bank, in any country** into structured transactions, then export CSV, OFX, QIF or JSON. Runs in browsers and Node. No runtime dependencies, and no network access.
+Parse bank and credit card statement PDFs from **any bank, in any country** into structured transactions, then export CSV, OFX, QIF or JSON. Runs in browsers and Node. No runtime dependencies, and no network access.
 
 ## One command
 

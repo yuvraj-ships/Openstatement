@@ -1,4 +1,4 @@
-import type { ColumnRole, ParseResult, Template, Transaction } from './types.js';
+import type { AccountType, ColumnRole, ParseResult, Template, Transaction } from './types.js';
 
 // ---------------------------------------------------------------------------
 // CSV
@@ -50,7 +50,7 @@ export function toCSV(transactions: Transaction[], opts: CsvOptions = {}): strin
 export interface OfxOptions {
   currency?: string;
   accountId?: string;
-  /** "CHECKING" (default), "SAVINGS", "CREDITLINE"… */
+  /** "CHECKING" (default), "SAVINGS", "CREDITLINE"… Not used for credit cards, which have their own section. */
   accountType?: string;
 }
 
@@ -76,22 +76,34 @@ export function toOFX(result: ParseResult, opts: OfxOptions = {}): string {
     )
     .join('\n');
 
+  // Credit cards have their own message set, so finance apps file them as a card account.
+  const card = result.meta.accountType === 'card';
+  const id = x(opts.accountId ?? 'openstatement');
+  const [messages, response, statement, account] = card
+    ? ['CREDITCARDMSGSRSV1', 'CCSTMTTRNRS', 'CCSTMTRS', `<CCACCTFROM><ACCTID>${id}</ACCTID></CCACCTFROM>`]
+    : [
+        'BANKMSGSRSV1',
+        'STMTTRNRS',
+        'STMTRS',
+        `<BANKACCTFROM><BANKID>0</BANKID><ACCTID>${id}</ACCTID><ACCTTYPE>${opts.accountType ?? 'CHECKING'}</ACCTTYPE></BANKACCTFROM>`,
+      ];
+
   return `<?xml version="1.0" encoding="UTF-8" standalone="no"?>
 <?OFX OFXHEADER="200" VERSION="211" SECURITY="NONE" OLDFILEUID="NONE" NEWFILEUID="NONE"?>
 <OFX>
 <SIGNONMSGSRSV1><SONRS><STATUS><CODE>0</CODE><SEVERITY>INFO</SEVERITY></STATUS><DTSERVER>${d(end)}</DTSERVER><LANGUAGE>ENG</LANGUAGE></SONRS></SIGNONMSGSRSV1>
-<BANKMSGSRSV1><STMTTRNRS><TRNUID>1</TRNUID><STATUS><CODE>0</CODE><SEVERITY>INFO</SEVERITY></STATUS>
-<STMTRS>
+<${messages}><${response}><TRNUID>1</TRNUID><STATUS><CODE>0</CODE><SEVERITY>INFO</SEVERITY></STATUS>
+<${statement}>
 <CURDEF>${x(cur)}</CURDEF>
-<BANKACCTFROM><BANKID>0</BANKID><ACCTID>${x(opts.accountId ?? 'openstatement')}</ACCTID><ACCTTYPE>${opts.accountType ?? 'CHECKING'}</ACCTTYPE></BANKACCTFROM>
+${account}
 <BANKTRANLIST>
 <DTSTART>${d(start)}</DTSTART>
 <DTEND>${d(end)}</DTEND>
 ${body}
 </BANKTRANLIST>
 ${ledger !== undefined ? `<LEDGERBAL><BALAMT>${ledger.toFixed(2)}</BALAMT><DTASOF>${d(end)}</DTASOF></LEDGERBAL>` : ''}
-</STMTRS>
-</STMTTRNRS></BANKMSGSRSV1>
+</${statement}>
+</${response}></${messages}>
 </OFX>
 `;
 }
@@ -111,14 +123,17 @@ function fitId(t: Transaction, index: number): string {
 // QIF
 // ---------------------------------------------------------------------------
 
-export function toQIF(transactions: Transaction[], opts: { dateFormat?: 'MDY' | 'DMY' | 'ISO' } = {}): string {
+export function toQIF(
+  transactions: Transaction[],
+  opts: { dateFormat?: 'MDY' | 'DMY' | 'ISO'; accountType?: AccountType } = {},
+): string {
   const fmt = opts.dateFormat ?? 'MDY';
   const date = (iso: string) => {
     const [y, m, d] = iso.split('-');
     if (fmt === 'ISO') return iso;
     return fmt === 'MDY' ? `${m}/${d}/${y}` : `${d}/${m}/${y}`;
   };
-  const lines = ['!Type:Bank'];
+  const lines = [opts.accountType === 'card' ? '!Type:CCard' : '!Type:Bank'];
   for (const t of transactions) {
     lines.push(`D${date(t.date)}`, `T${t.amount.toFixed(2)}`, `P${t.description.replace(/\n/g, ' ')}`);
     if (t.category) lines.push(`L${t.category}`);
@@ -137,6 +152,7 @@ export function toJSON(result: ParseResult): string {
   return JSON.stringify(
     {
       generator: 'openstatement',
+      accountType: meta.accountType,
       currency: meta.currency,
       openingBalance: meta.openingBalance,
       closingBalance: meta.closingBalance,

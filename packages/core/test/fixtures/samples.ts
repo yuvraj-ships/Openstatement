@@ -266,6 +266,46 @@ const japan: Sample = {
   ],
 };
 
+// --- credit card -----------------------------------------------------------
+
+const cardTxs: SampleTx[] = [
+  { date: '2026-01-04', description: 'WHOLE FOODS MARKET #1021', amount: -96.4 },
+  { date: '2026-01-08', description: 'AUTOPAY PAYMENT - THANK YOU', amount: 318.22 },
+  { date: '2026-01-11', description: 'SPOTIFY USA', amount: -10.99 },
+  { date: '2026-01-13', description: 'DELTA AIR LINES ATLANTA', amount: -284.6 },
+  { date: '2026-01-17', description: 'BISTRO LUNA', amount: -58.75 },
+  { date: '2026-01-20', description: 'AMAZON MKTPLACE REFUND', amount: 24.99 },
+  { date: '2026-01-24', description: 'SHELL OIL 5521', amount: -41.3 },
+  { date: '2026-01-29', description: 'IKEA PORTLAND', amount: -129.0 },
+];
+const cardOwed = 318.22;
+const cardNew = cardTxs.reduce((s, t) => s - t.amount, cardOwed);
+
+/** Purchases are printed as plain amounts, payments with a minus, and the balances are what you owe. */
+export const creditCard: Sample = {
+  id: 'us-credit-card',
+  country: 'US',
+  title: 'Northwind Rewards (credit card)',
+  description: 'Purchases without a sign, payments with a minus, checked against the new balance',
+  currency: 'USD',
+  opening: -cardOwed,
+  preamble: [
+    'NORTHWIND REWARDS',
+    'Credit Card Statement, card ending 7731',
+    'Statement period: 01/01/2026 to 01/31/2026',
+    `Previous balance: $${num(cardOwed, '.', ',')}`,
+    `New balance: $${num(cardNew, '.', ',')}`,
+    'Minimum payment due: $35.00',
+    'Payment due date: 02/25/2026',
+  ],
+  columns: [
+    { header: 'Date', x: 40, width: 60, align: 'left', cell: (t) => mdy(t.date) },
+    { header: 'Description', x: 115, width: 330, align: 'left', cell: (t) => t.description },
+    { header: 'Amount', x: 480, width: 75, align: 'right', cell: (t) => (t.amount > 0 ? '-' : '') + num(t.amount, '.', ',') },
+  ],
+  txs: cardTxs,
+};
+
 // --- three consecutive monthly statements (for merging & insights) -----------
 
 /** Jan–Mar 2026 for one account. Netflix, Spotify, gym and rent repeat monthly; shopping varies. */

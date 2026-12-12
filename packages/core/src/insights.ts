@@ -1,3 +1,4 @@
+import { CARD_PAYMENT_CATEGORY } from './categorize.js';
 import type { Transaction } from './types.js';
 
 export interface MonthSummary {
@@ -49,7 +50,8 @@ export interface Insights {
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /** Summaries that are easy to show to people: per-month totals, top category, subscriptions. */
-export function getInsights(transactions: Transaction[]): Insights {
+export function getInsights(all: Transaction[]): Insights {
+  const transactions = withoutCardPayments(all);
   const byMonth = new Map<string, MonthSummary>();
   let moneyIn = 0;
   let moneyOut = 0;
@@ -91,6 +93,25 @@ export function getInsights(transactions: Transaction[]): Insights {
     ...categoryChangeOf(outs, months),
     recurring: findRecurring(outs),
   };
+}
+
+/**
+ * Paying off a card is neither income nor spending: the purchases on the card statement are the
+ * spending. So leave out the payment on the card, and the matching transfer when the bank
+ * statement it was paid from is here too. Otherwise every purchase would count twice.
+ */
+export function withoutCardPayments(all: Transaction[]): Transaction[] {
+  const out = new Set<Transaction>();
+  for (const payment of all) {
+    if (payment.category !== CARD_PAYMENT_CATEGORY || payment.amount <= 0) continue;
+    out.add(payment);
+    const from = all
+      .filter((t) => !out.has(t) && t.source !== payment.source && Math.abs(t.amount + payment.amount) < 0.005)
+      .map((t) => ({ t, days: Math.abs(daysBetween(t.date, payment.date)) }))
+      .sort((a, b) => a.days - b.days)[0];
+    if (from && from.days <= 7) out.add(from.t);
+  }
+  return out.size ? all.filter((t) => !out.has(t)) : all;
 }
 
 function totalsByCategory(txs: Transaction[]): Map<string, number> {

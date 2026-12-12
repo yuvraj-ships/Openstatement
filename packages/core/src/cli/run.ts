@@ -5,7 +5,7 @@ import { toCSV, toJSON, toOFX, toQIF } from '../export.js';
 import { getInsights } from '../insights.js';
 import { mergeStatements } from '../merge.js';
 import { type PdfJsLike, PdfPasswordError, parsePdf } from '../pdf.js';
-import type { DateOrder, ParseResult } from '../types.js';
+import type { AccountType, DateOrder, ParseResult } from '../types.js';
 
 export interface Io {
   cwd: string;
@@ -29,7 +29,7 @@ const EXTENSION: Record<Format, string> = { csv: '.csv', excel: '.csv', json: '.
 const FORMATS = Object.keys(EXTENSION) as Format[];
 
 export const HELP = `
-openstatement: turn bank statement PDFs into CSV, Excel-friendly CSV, JSON, OFX or QIF.
+openstatement: turn bank and credit card statement PDFs into CSV, Excel-friendly CSV, JSON, OFX or QIF.
 Everything happens on this computer. Nothing is uploaded.
 
 Usage
@@ -56,6 +56,7 @@ Reading
                           OPENSTATEMENT_PASSWORD to keep it out of your shell history
   --date-order <order>    DMY, MDY or YMD, if dates come out wrong
   --currency <code>       such as EUR, if it isn't detected
+  --account <type>        bank or card, if a credit card isn't recognised
   --strict                exit with code 3 unless the balances confirm every amount
 
   -h, --help    -v, --version
@@ -105,6 +106,10 @@ async function main(argv: string[], io: Io): Promise<number> {
   if (dateOrder !== undefined && !['DMY', 'MDY', 'YMD'].includes(dateOrder)) {
     throw new UsageError(`--date-order must be DMY, MDY or YMD, not "${opts['date-order']}".`);
   }
+  const account = opts.account?.toLowerCase();
+  if (account !== undefined && account !== 'bank' && account !== 'card') {
+    throw new UsageError(`--account must be bank or card, not "${opts.account}".`);
+  }
   const currency = opts.currency?.toUpperCase();
   if (currency !== undefined && !/^[A-Z]{3}$/.test(currency)) {
     throw new UsageError(`--currency must be a 3-letter code such as EUR, not "${opts.currency}".`);
@@ -138,6 +143,7 @@ async function main(argv: string[], io: Io): Promise<number> {
       const result = await open(data, name, pdfjs, passwords, io, {
         ...(dateOrder ? { dateOrder: dateOrder as DateOrder } : {}),
         ...(currency ? { currency } : {}),
+        ...(account ? { accountType: account as AccountType } : {}),
       });
       if (result.transactions.length === 0) {
         throw new Error(result.meta.warnings[0] ?? 'No transactions found.');
@@ -216,6 +222,7 @@ function readArgs(argv: string[]) {
         password: { type: 'string' },
         'date-order': { type: 'string' },
         currency: { type: 'string' },
+        account: { type: 'string' },
         strict: { type: 'boolean' },
         help: { type: 'boolean', short: 'h' },
         version: { type: 'boolean', short: 'v' },
@@ -285,7 +292,7 @@ async function open(
   pdfjs: PdfJsLike,
   passwords: string[],
   io: Io,
-  options: { dateOrder?: DateOrder; currency?: string },
+  options: { dateOrder?: DateOrder; currency?: string; accountType?: AccountType },
 ): Promise<ParseResult> {
   const attempt = async (password?: string) => {
     try {
@@ -335,18 +342,26 @@ function merge(statements: Statement[], several: boolean, format: Format, output
       `These statements use different currencies (${currencies.join(', ')}), so adding them together would be wrong. Use --separate to get one file each.`,
     );
   }
+  const accounts = new Set(statements.map((s) => s.result.meta.accountType));
+  const mixed = accounts.size > 1;
+  if (mixed && (format === 'ofx' || format === 'qif')) {
+    throw new UsageError(
+      `There are bank and credit card statements here, and an ${format.toUpperCase()} file holds one account. Use --separate to get one file each.`,
+    );
+  }
   const merged = mergeStatements(statements.map((s) => ({ name: s.name, transactions: s.result.transactions })));
   if (merged.duplicatesRemoved > 0) {
     say(`${merged.duplicatesRemoved} repeated row${merged.duplicatesRemoved === 1 ? '' : 's'} in overlapping statements removed.`);
   }
   const byDate = [...statements].sort((a, b) => (span(a.result)[1] < span(b.result)[1] ? -1 : 1));
-  const { openingBalance: _open, closingBalance: _close, ...meta } = byDate[byDate.length - 1]!.result.meta;
-  const opening = byDate[0]!.result.meta.openingBalance;
-  const closing = byDate[byDate.length - 1]!.result.meta.closingBalance;
+  const { openingBalance: _open, closingBalance: _close, accountType, ...meta } = byDate[byDate.length - 1]!.result.meta;
+  const opening = mixed ? undefined : byDate[0]!.result.meta.openingBalance;
+  const closing = mixed ? undefined : byDate[byDate.length - 1]!.result.meta.closingBalance;
   const result: ParseResult = {
     transactions: merged.transactions,
     meta: {
       ...meta,
+      ...(mixed || !accountType ? {} : { accountType }),
       ...(currencies[0] ? { currency: currencies[0] } : {}),
       ...(opening !== undefined ? { openingBalance: opening } : {}),
       ...(closing !== undefined ? { closingBalance: closing } : {}),
@@ -357,7 +372,7 @@ function merge(statements: Statement[], several: boolean, format: Format, output
 
 function render(statements: Statement[], result: ParseResult, format: Format, several: boolean): string {
   if (format === 'ofx') return toOFX(result);
-  if (format === 'qif') return toQIF(result.transactions);
+  if (format === 'qif') return toQIF(result.transactions, result.meta.accountType ? { accountType: result.meta.accountType } : {});
   if (format === 'excel') {
     const comma = result.meta.numberFormat.decimal === ',';
     return toCSV(result.transactions, { bom: true, delimiter: comma ? ';' : ',', decimalComma: comma });
@@ -371,6 +386,7 @@ function render(statements: Statement[], result: ParseResult, format: Format, se
       currency: result.meta.currency,
       statements: statements.map(({ name, result: { transactions, meta } }) => ({
         file: name,
+        accountType: meta.accountType,
         transactions: transactions.length,
         openingBalance: meta.openingBalance,
         closingBalance: meta.closingBalance,
@@ -396,10 +412,11 @@ function nextTo(pdf: string, format: Format): string {
 /** Do the balances printed on the statement confirm what was read? */
 export function verdict(meta: ParseResult['meta']): { state: 'ok' | 'unknown' | 'bad'; text: string } {
   const { checked, matched, total } = meta.balanceCheck;
+  const card = meta.accountType === 'card';
   if (matched < checked) return { state: 'bad', text: `Only ${matched} of ${checked} running balances add up. Please check the rows.` };
-  if (total && !total.matched) return { state: 'bad', text: 'The transactions don\'t add up to the closing balance. Please check the rows.' };
+  if (total && !total.matched) return { state: 'bad', text: `The transactions don't add up to the ${card ? 'new' : 'closing'} balance. Please check the rows.` };
   if (checked > 0) return { state: 'ok', text: checked === 1 ? 'The running balance adds up.' : `All ${checked} running balances add up.` };
-  if (total) return { state: 'ok', text: 'Opening balance + every transaction = closing balance.' };
+  if (total) return { state: 'ok', text: card ? 'Previous balance, payments and purchases add up to the new balance.' : 'Opening balance + every transaction = closing balance.' };
   return { state: 'unknown', text: 'This statement has no balances to check against. Please look the rows over.' };
 }
 
@@ -412,6 +429,10 @@ function summary(r: ParseResult): string {
   const [from, to] = span(r);
   const sum = (sign: 1 | -1) => r.transactions.reduce((s, t) => (t.amount * sign > 0 ? s + Math.round(t.amount * 100) : s), 0) / 100;
   const n = r.transactions.length;
+  const cur = r.meta.currency;
+  if (r.meta.accountType === 'card') {
+    return `credit card, ${n} transaction${n === 1 ? '' : 's'}, ${from} to ${to}, spent ${money(-sum(-1), cur)}, paid or refunded ${money(sum(1), cur)}`;
+  }
   return `${n} transaction${n === 1 ? '' : 's'}, ${from} to ${to}, in ${money(sum(1), r.meta.currency)}, out ${money(-sum(-1), r.meta.currency)}`;
 }
 

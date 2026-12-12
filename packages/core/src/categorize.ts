@@ -1,3 +1,6 @@
+import { CARD_PAYMENT } from './card.js';
+import type { AccountType } from './types.js';
+
 /**
  * Simple keyword categories. Deliberately small and transparent: every rule is a readable regex,
  * so anyone can add their country's shops and services in a pull request.
@@ -24,7 +27,13 @@ export const CATEGORY_RULES: [string, RegExp][] = [
   ['Transfers', /\b(transfer|trf|neft|imps|rtgs|upi|sepa|ueberweisung|überweisung|virement|transferencia|bonifico|zelle|venmo|paypal|wise|revolut|interac|e-?transfer|faster\s*payment|fps|ach|giro|pix|m-?pesa)\b/i],
 ];
 
-export function categorize(description: string, amount: number): string {
+/** Paying off the card. Not income, and not spending either: the purchases already are. */
+export const CARD_PAYMENT_CATEGORY = 'Card payments';
+
+export function categorize(description: string, amount: number, accountType?: AccountType): string {
+  if (accountType === 'card' && amount > 0) {
+    return CARD_PAYMENT.test(description) && !/\b(refund|return|reversal)\b/i.test(description) ? CARD_PAYMENT_CATEGORY : 'Refunds';
+  }
   for (const [category, re] of CATEGORY_RULES) {
     if (category === 'Income' && amount < 0) continue;
     if (re.test(description)) return category;

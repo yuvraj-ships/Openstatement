@@ -4,7 +4,7 @@
 
 # OpenStatement
 
-**Turn any bank statement PDF into clean CSV, Excel, OFX or QIF — 100% in your browser.**
+**Turn any bank or credit card statement PDF into clean CSV, Excel, OFX or QIF — 100% in your browser.**
 
 Any bank · any country · free forever · your statement never leaves your device
 
@@ -83,6 +83,18 @@ Saved statement.csv
 
 `npx openstatement --help` lists every option.
 
+## Credit cards
+
+Card statements work the opposite way to bank statements: a plain `45.00` is money you spent, and a positive balance is money you owe. Payments are marked `-45.00`, `45.00 CR`, `+45.00`, or only by a "Payments" title, depending on the bank.
+
+OpenStatement recognises card statements and tries each of those readings. It keeps the one where **previous balance, payments and purchases add up to the new balance to the cent**. If none does, it tells you.
+
+- Purchases come out negative and payments positive, the same as in your bank account.
+- OFX and QIF files are marked as a credit card account.
+- Add your bank statement too, and paying off the card isn't counted as spending a second time.
+
+Not recognised? Pick **Credit card** under "Fix the reading", or use `--account card`.
+
 ## Use it as a library
 
 ```bash
@@ -150,6 +162,7 @@ packages/core/          the `openstatement` npm library (no runtime dependencies
   src/tokens.ts         dates, amounts and currencies in many formats
   src/headers.ts        multilingual column-header keywords
   src/categorize.ts     spending categories
+  src/card.ts           credit card statements
   src/export.ts         CSV, OFX, QIF, JSON, template export
   src/cli/              the `npx openstatement` command
   src/templates/        region presets and community bank templates
@@ -165,7 +178,6 @@ Nobody should commit a real bank statement. The test suite **generates PDFs from
 
 - [ ] More languages for column headers and months (Polish, Turkish, Indonesian, Arabic…)
 - [ ] Bank templates contributed by the community
-- [ ] Credit-card statements (statement date vs posting date, minimum payment sections)
 - [ ] Real `.xlsx` export
 - [ ] Offline support (installable PWA)
 - [ ] OCR for scanned statements (local, with Tesseract.js)

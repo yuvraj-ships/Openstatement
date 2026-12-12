@@ -1,4 +1,4 @@
-import type { ColumnRole } from './types.js';
+import type { AccountType, ColumnRole } from './types.js';
 import { normalize } from './tokens.js';
 
 /**
@@ -32,9 +32,20 @@ const RULES: [ColumnRole, RegExp][] = [
   ],
 ];
 
+/** Checked first on credit cards, where "Payments" is money in and a second currency is common. */
+const CARD_RULES: [ColumnRole, RegExp][] = [
+  ['ignore', /\b(foreign|original|intl|international|local\s+currency|fremdwahrung|devise|moneda\s+extranjera|valuta\s+estera)\b/],
+  ['date', /^umsatz\s+vom$/],
+  ['valueDate', /^gebucht(\s+am)?$/],
+  ['credit', /^(payments?|credits?|paid|refunds?)\b(?!.*\b(date|card|debits?|purchases?|charges?)\b)/],
+  ['debit', /^((new\s+)?(purchases?|charges?|spending)|cargos|consumos|compras|achats)\b(?!.*\b(date|credits?|payments?)\b)/],
+];
+
 /** Map a header label like "Withdrawal Amt (INR)" to a column role. */
-export function roleForHeader(label: string, extra?: Partial<Record<ColumnRole, string[]>>): ColumnRole | undefined {
-  const text = normalize(label).replace(/[()[\]:]/g, ' ').replace(/\s+/g, ' ').trim();
+export function roleForHeader(label: string, extra?: Partial<Record<ColumnRole, string[]>>, accountType?: AccountType): ColumnRole | undefined {
+  let text = normalize(label).replace(/[()[\]:]/g, ' ').replace(/\s+/g, ' ').trim();
+  // "Amount in EUR" says which currency, not that money came in. "Paid in" does.
+  if (!/\b(paid|money|payments?)\s+in\b/.test(text)) text = text.replace(/(\S)\s+in\s+(\S{1,4}|euros?|rupees|dollars?)$/, '$1');
   if (!text || text.length > 40) return undefined;
 
   if (extra) {
@@ -42,7 +53,7 @@ export function roleForHeader(label: string, extra?: Partial<Record<ColumnRole, 
       if (labels?.some((l) => normalize(l) === text)) return role;
     }
   }
-  for (const [role, re] of RULES) {
+  for (const [role, re] of accountType === 'card' ? [...CARD_RULES, ...RULES] : RULES) {
     if (re.test(text)) return role;
   }
   return undefined;

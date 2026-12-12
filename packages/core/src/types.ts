@@ -45,12 +45,15 @@ export interface Column {
   source: 'header' | 'inferred' | 'template' | 'user';
 }
 
+/** "card" for a credit card, "bank" for everything else. */
+export type AccountType = 'bank' | 'card';
+
 export interface Transaction {
   /** ISO date, YYYY-MM-DD */
   date: string;
   valueDate?: string;
   description: string;
-  /** Signed amount: positive = money in, negative = money out. */
+  /** Signed amount: positive = money in, negative = money out. On a card, purchases are negative. */
   amount: number;
   balance?: number;
   reference?: string;
@@ -90,6 +93,8 @@ export interface ParseOptions {
   template?: Template | string | false;
   /** Replace the detected column layout (e.g. after the user re-mapped columns in a UI). */
   columns?: Column[];
+  /** Bank account or credit card. Default: detected from the statement. */
+  accountType?: AccountType;
   /** Assign spending categories to transactions. Default: true. */
   categorize?: boolean;
 }
@@ -113,7 +118,10 @@ export interface ParseResult {
     numberFormat: NumberFormat;
     currency?: string;
     template?: string;
+    /** Detected from the statement. Not set when bank and card statements are merged. */
+    accountType?: AccountType;
     columns: Column[];
+    /** On a credit card, money you owe is a negative balance. */
     openingBalance?: number;
     closingBalance?: number;
     balanceCheck: BalanceCheck;

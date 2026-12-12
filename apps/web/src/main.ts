@@ -20,6 +20,7 @@ import {
   toJSON,
   toOFX,
   toQIF,
+  withoutCardPayments,
   type Column,
   type ColumnRole,
   type Insights,
@@ -199,6 +200,8 @@ function globalOptions(): ParseOptions {
   if (date) opts.dateOrder = date as ParseOptions['dateOrder'];
   const dec = $<HTMLSelectElement>('opt-decimal').value;
   if (dec) opts.numberFormat = { decimal: dec as '.' | ',' };
+  const account = $<HTMLSelectElement>('opt-account').value;
+  if (account) opts.accountType = account as ParseOptions['accountType'];
   const cur = $<HTMLInputElement>('opt-currency').value.trim().toUpperCase();
   if (/^[A-Z]{3}$/.test(cur)) opts.currency = cur;
   return opts;
@@ -208,6 +211,7 @@ function resetOptions() {
   $<HTMLSelectElement>('opt-template').value = '';
   $<HTMLSelectElement>('opt-date').value = '';
   $<HTMLSelectElement>('opt-decimal').value = '';
+  $<HTMLSelectElement>('opt-account').value = '';
   $<HTMLInputElement>('opt-currency').value = '';
   $<HTMLInputElement>('search').value = '';
   ($('adjust') as HTMLDetailsElement).open = false;
@@ -221,12 +225,21 @@ function recompute() {
 
   const merged = mergeStatements(statements.map((s) => ({ name: s.name.replace(/\.pdf$/i, ''), transactions: s.result.transactions })));
   duplicatesRemoved = merged.duplicatesRemoved;
-  const first = statements[0]!.result.meta;
+  const { accountType, openingBalance: _open, closingBalance: _close, ...first } = statements[0]!.result.meta;
   const many = statements.length > 1;
+  const sameAccount = statements.every((s) => s.result.meta.accountType === accountType);
+  // The balance after the newest statement, not the one that happened to be added first.
+  const lastDate = (s: Statement) => s.result.transactions.at(-1)?.date ?? '';
+  const byDate = [...statements].sort((a, z) => lastDate(a).localeCompare(lastDate(z)));
+  const opening = byDate[0]!.result.meta.openingBalance;
+  const closing = byDate.at(-1)!.result.meta.closingBalance;
   view = {
     transactions: merged.transactions,
     meta: {
       ...first,
+      ...(sameAccount && accountType ? { accountType } : {}),
+      ...(sameAccount && opening !== undefined ? { openingBalance: opening } : {}),
+      ...(sameAccount && closing !== undefined ? { closingBalance: closing } : {}),
       columns: statements[active]!.result.meta.columns,
       balanceCheck: {
         ...statements.reduce(
@@ -290,6 +303,7 @@ function render() {
 
   const dateLabel = { DMY: 'DD/MM', MDY: 'MM/DD', YMD: 'YYYY-MM-DD' }[meta.dateOrder];
   $('detected').textContent = [
+    meta.accountType === 'card' ? 'Credit card' : null,
     meta.currency ?? '—',
     dateLabel,
     meta.numberFormat.decimal === ',' ? '1.234,56' : '1,234.56',
@@ -298,7 +312,10 @@ function render() {
     .filter(Boolean)
     .join('  ·  ');
 
-  renderFigures(txs, meta.currency);
+  // Paying off a card is not income or spending, so a mix of bank and card statements leaves it out.
+  const card = meta.accountType === 'card';
+  const flow = card ? txs : withoutCardPayments(txs);
+  renderFigures(flow, meta, txs.length);
   renderVerdict(meta);
   $('warnings').replaceChildren(...meta.warnings.map((w) => h('li', {}, w)));
   if (meta.warnings.length) ($('adjust') as HTMLDetailsElement).open = true;
@@ -307,40 +324,80 @@ function render() {
   renderInsights(insights, meta.currency);
   renderMonthly(insights, meta.currency);
   renderRecurring(insights, meta.currency);
-  renderBreakdown('categories', 'out-total', txs.filter((t) => t.amount < 0), meta.currency);
-  renderBreakdown('income', 'in-total', txs.filter((t) => t.amount > 0), meta.currency);
+  renderBreakdown('categories', 'out-total', flow.filter((t) => t.amount < 0), meta.currency);
+  renderBreakdown('income', 'in-total', flow.filter((t) => t.amount > 0), meta.currency);
+  $('income-title').textContent = card ? 'Payments and refunds' : 'Where it came from';
   renderStatementPicker();
   renderColumns(meta.columns);
   renderRows();
 }
 
-function renderFigures(txs: Transaction[], currency?: string) {
+function renderFigures(txs: Transaction[], meta: ParseResult['meta'], count: number) {
+  const { currency, closingBalance } = meta;
   const inflow = txs.filter((t) => t.amount > 0).reduce((s, t) => s + t.amount, 0);
   const outflow = txs.filter((t) => t.amount < 0).reduce((s, t) => s - t.amount, 0);
   const period = txs.length ? `${fmtDate(txs[0]!.date, shortDate)} – ${fmtDate(txs[txs.length - 1]!.date)}` : '—';
   const fig = (label: string, value: string, cls = '', sub?: string) =>
     h('div', { className: `figure ${cls}` }, h('dt', {}, label), h('dd', {}, value), sub ? h('span', { className: 'figure-sub' }, sub) : null);
+  if (meta.accountType === 'card') {
+    const owed = closingBalance === undefined ? undefined : -closingBalance;
+    $('figures').replaceChildren(
+      fig('Transactions', String(count), '', period),
+      fig('Spent', money(outflow, currency, false, true), 'out', `${txs.filter((t) => t.amount < 0).length} purchases and fees`),
+      fig('Paid or refunded', money(inflow, currency, false, true), 'in', `${txs.filter((t) => t.amount > 0).length} payments and refunds`),
+      owed === undefined
+        ? fig('Change in what you owe', money(outflow - inflow, currency, true, true), outflow > inflow ? 'out' : 'in', 'over the period')
+        : fig(owed >= 0 ? 'You owe' : 'In your favour', money(Math.abs(owed), currency), owed > 0 ? 'out' : 'in', 'on the newest statement'),
+    );
+    return;
+  }
+  const transfers = count - txs.length;
   $('figures').replaceChildren(
-    fig('Transactions', String(txs.length), '', period),
+    fig('Transactions', String(count), '', transfers ? `${period} (${transfers} card payment row${transfers === 1 ? '' : 's'} not counted)` : period),
     fig('Money in', money(inflow, currency, false, true), 'in', `${txs.filter((t) => t.amount > 0).length} credits`),
     fig('Money out', money(outflow, currency, false, true), 'out', `${txs.filter((t) => t.amount < 0).length} debits`),
     fig('Net change', money(inflow - outflow, currency, true, true), inflow - outflow >= 0 ? 'in' : 'out', 'over the period'),
   );
 }
 
+/** Do the balances printed on this statement confirm what was read? */
+function checkState({ balanceCheck: { checked, matched, total } }: ParseResult['meta']): 'ok' | 'bad' | 'unknown' {
+  if (matched < checked || total?.matched === false) return 'bad';
+  return checked > 0 || total ? 'ok' : 'unknown';
+}
+
 function renderVerdict(meta: ParseResult['meta']) {
   const { checked, matched, total } = meta.balanceCheck;
+  const card = meta.accountType === 'card';
   let tone: 'ok' | 'warn' | 'neutral';
   let word: string;
   let detail: string;
-  if (total && !total.matched) {
+  const states = statements.map((s) => checkState(s.result.meta));
+  const confirmed = states.filter((s) => s === 'ok').length;
+  const bad = statements.filter((_, i) => states[i] === 'bad');
+  if (statements.length > 1 && bad.length) {
     tone = 'warn';
     word = 'CHECK ROWS';
-    detail = `Opening balance plus every transaction comes to ${total.found.toFixed(2)}, but the statement says ${total.expected.toFixed(2)}. A row may be missing or have the wrong sign.`;
+    detail = `The balances don’t add up in ${bad.map((s) => s.name.replace(/\.pdf$/i, '')).join(', ')}. A row may be missing or have the wrong sign.`;
+  } else if (statements.length > 1) {
+    const all = confirmed === statements.length;
+    tone = all ? 'ok' : 'neutral';
+    word = all ? 'BALANCED' : confirmed ? 'PARTLY' : 'UNVERIFIED';
+    detail = all
+      ? `The balances add up in all ${statements.length} statements, so every amount and its sign is confirmed.`
+      : `The balances confirm ${confirmed} of ${statements.length} statements. The others print no balances to check against.`;
+  } else if (total && !total.matched) {
+    tone = 'warn';
+    word = 'CHECK ROWS';
+    detail = card
+      ? `Previous balance, payments and purchases come to ${(-total.found).toFixed(2)} owed, but the statement says ${(-total.expected).toFixed(2)}. A row may be missing or have the wrong sign.`
+      : `Opening balance plus every transaction comes to ${total.found.toFixed(2)}, but the statement says ${total.expected.toFixed(2)}. A row may be missing or have the wrong sign.`;
   } else if (checked === 0 && total?.matched) {
     tone = 'ok';
     word = 'BALANCED';
-    detail = 'Opening balance plus every transaction equals the closing balance to the cent, so every amount and its sign is confirmed.';
+    detail = card
+      ? 'Previous balance, payments and purchases add up to the new balance to the cent, so every amount and its sign is confirmed.'
+      : 'Opening balance plus every transaction equals the closing balance to the cent, so every amount and its sign is confirmed.';
   } else if (checked > 0 && matched === checked) {
     tone = 'ok';
     word = 'BALANCED';
@@ -354,7 +411,7 @@ function renderVerdict(meta: ParseResult['meta']) {
     word = 'UNVERIFIED';
     detail = 'No running balance to check against, so amounts couldn’t be cross-checked.';
   }
-  const label = checked > 0 ? `${matched}/${checked}` : total?.matched ? 'TOTAL' : '—';
+  const label = statements.length > 1 ? `${confirmed}/${statements.length}` : checked > 0 ? `${matched}/${checked}` : total?.matched ? 'TOTAL' : '—';
   $('verdict').className = `verdict ${tone}`;
   $('verdict').replaceChildren(
     svg(`<svg class="verdict-stamp" viewBox="0 0 120 120" aria-hidden="true">
@@ -371,8 +428,7 @@ function renderFiles() {
   $('files').replaceChildren(
     ...statements.map((s, i) => {
       const txs = s.result.transactions;
-      const { checked, matched, total } = s.result.meta.balanceCheck;
-      const ok = (checked === 0 || matched === checked) && total?.matched !== false;
+      const ok = checkState(s.result.meta) !== 'bad';
       const remove = h('button', { type: 'button', className: 'file-remove', title: `Remove ${s.name}`, ariaLabel: `Remove ${s.name}` }, '×');
       remove.addEventListener('click', () => {
         statements.splice(i, 1);
@@ -684,6 +740,12 @@ function download(content: string, name: string, type: string) {
 function exportAs(kind: string) {
   if (!view) return;
   const t = view.transactions;
+  const accountType = view.meta.accountType;
+  if (!accountType && (kind === 'ofx' || kind === 'qif')) {
+    setStatus(`${kind.toUpperCase()} files hold one account, and this view mixes bank and card statements. Open them separately, or use CSV.`, true);
+    $('files-note').scrollIntoView({ block: 'center' });
+    return;
+  }
   const n = statements.length > 1 ? 'statements-combined' : statements[0]!.name.replace(/\.pdf$/i, '') || 'statement';
   if (kind === 'csv') download(toCSV(t), `${n}.csv`, 'text/csv');
   if (kind === 'excel') {
@@ -691,7 +753,7 @@ function exportAs(kind: string) {
     download(toCSV(t, { bom: true, delimiter: comma ? ';' : ',', decimalComma: comma }), `${n}-excel.csv`, 'text/csv');
   }
   if (kind === 'ofx') download(toOFX(view), `${n}.ofx`, 'application/x-ofx');
-  if (kind === 'qif') download(toQIF(t), `${n}.qif`, 'application/qif');
+  if (kind === 'qif') download(toQIF(t, accountType ? { accountType } : {}), `${n}.qif`, 'application/qif');
   if (kind === 'json') download(toJSON(view), `${n}.json`, 'application/json');
 }
 
@@ -757,7 +819,7 @@ function init() {
     if (items.length) void addFiles(items, $('results').hidden !== false);
   });
 
-  for (const id of ['opt-template', 'opt-date', 'opt-decimal']) $(id).addEventListener('change', recompute);
+  for (const id of ['opt-template', 'opt-date', 'opt-decimal', 'opt-account']) $(id).addEventListener('change', recompute);
   $('opt-currency').addEventListener('input', recompute);
   $('opt-statement').addEventListener('change', () => {
     active = Number($<HTMLSelectElement>('opt-statement').value);
