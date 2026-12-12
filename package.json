@@ -16,7 +16,7 @@
     "dev": "npm run dev -w @openstatement/web",
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc -p packages/core --noEmit && tsc -p apps/web --noEmit",
+    "typecheck": "tsc -p packages/core --noEmit && tsc -p packages/core/tsconfig.cli.json --noEmit && tsc -p apps/web --noEmit",
     "samples": "tsx scripts/make-samples.ts"
   },
   "devDependencies": {

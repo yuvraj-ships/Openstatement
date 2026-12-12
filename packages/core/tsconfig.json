@@ -3,5 +3,6 @@
   "compilerOptions": {
     "types": []
   },
-  "include": ["src", "test"]
+  "include": ["src", "test"],
+  "exclude": ["src/cli", "test/cli.test.ts"]
 }

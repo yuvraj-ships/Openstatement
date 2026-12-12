@@ -57,6 +57,7 @@ export interface RawDate {
 }
 
 const NUMERIC_DATE = /^(\d{1,4})([./-])(\d{1,2})\2(\d{2,4})$/;
+const DOTTED_DAY_MONTH = /^(\d{2})\.(\d{2})$/;
 const NUMERIC_DATE_NO_YEAR = /^(\d{1,2})(?:\.(\d{1,2})\.|\/(\d{1,2}))$/;
 const DAY_MONTH_NAME = /^(\d{1,2})(?:st|nd|rd|th)?[\s\-./]*([A-Za-zÀ-ſ]{3,10})\.?(?:[\s\-./,]*(\d{4}|\d{2}))?$/;
 const MONTH_NAME_DAY = /^([A-Za-zÀ-ſ]{3,10})\.?[\s\-./]*(\d{1,2})(?:st|nd|rd|th)?(?:,?[\s\-./]*(\d{4}))?$/;
@@ -67,8 +68,12 @@ function fullYear(y: number | undefined): number | undefined {
   return y;
 }
 
-/** Recognise a date token. Returns undefined if the text is not a date. */
-export function readDate(text: string): RawDate | undefined {
+/**
+ * Recognise a date token. Returns undefined if the text is not a date.
+ * "02.01" is a date on many French and German statements but an amount elsewhere, so it only counts
+ * with `dottedDayMonth` (see usesDottedDayMonth).
+ */
+export function readDate(text: string, dottedDayMonth = false): RawDate | undefined {
   const t = text.trim();
   if (t.length < 3 || t.length > 20) return undefined;
 
@@ -86,7 +91,7 @@ export function readDate(text: string): RawDate | undefined {
     return { parts: [a, b, fullYear(c)] };
   }
 
-  m = NUMERIC_DATE_NO_YEAR.exec(t);
+  m = NUMERIC_DATE_NO_YEAR.exec(t) ?? (dottedDayMonth ? DOTTED_DAY_MONTH.exec(t) : null);
   if (m) {
     const a = Number(m[1]);
     const b = Number(m[2] ?? m[3]);
@@ -110,8 +115,16 @@ export function readDate(text: string): RawDate | undefined {
   return undefined;
 }
 
-export function isDate(text: string): boolean {
-  return readDate(text) !== undefined;
+export function isDate(text: string, dottedDayMonth = false): boolean {
+  return readDate(text, dottedDayMonth) !== undefined;
+}
+
+/**
+ * Can "02.01" only be a date in this statement? Yes when amounts are written with a comma decimal
+ * ("1.204,18") and none clearly uses a dot ("1,204.18", "204.18").
+ */
+export function usesDottedDayMonth(text: string): boolean {
+  return /\d,\d{2}(?![\d.,])/.test(text) && !/\d{3}\.\d{2}(?![\d.,])/.test(text);
 }
 
 export interface YMD {
@@ -191,7 +204,7 @@ const CURRENCY_CODES =
 const CURRENCY_SYMBOLS = '$€£¥₹₩₺₽₪₫฿₱₦₴';
 const CUR = `(?:(?:${CURRENCY_CODES})\\s?|[${CURRENCY_SYMBOLS}]\\s?|(?:Rs\\.?|R\\$|US\\$|A\\$|C\\$|S\\$)\\s?)`;
 const CUR_SUFFIX = `(?:\\s?(?:${CURRENCY_CODES}|[${CURRENCY_SYMBOLS}]))`;
-const SIGN_SUFFIX = `(?:\\s?(?:-|−|\\+|CR|DR|Cr|Dr|cr|dr|C|D))`;
+const SIGN_SUFFIX = `(?:\\s?(?:-|−|\\+|CR|DR|Cr|Dr|cr|dr|C|D|S|H))`; // S / H: German Soll (out) / Haben (in)
 // 1,234,567 / 1.234.567 / 1 234 567 / 1'234'567 — and the Indian lakh style 12,34,567.
 const GROUPED = `(?:\\d{1,2}(?:,\\d{2})+,\\d{3}|\\d{1,3}(?:[,.'’\\u00a0\\u202f ]\\d{3})+)`;
 
@@ -243,13 +256,13 @@ export function parseAmount(text: string): ParsedAmount | undefined {
 
   const core = t.replace(CUR_SUFFIX_AT_END, '').trim();
   let sign: -1 | 0 | 1 = 0;
-  if (/^[^\d]*[-−]/.test(core) || /^\(.*\)$/.test(core) || /[-−]$/.test(core) || /\d\s?(DR|Dr|dr|D)$/.test(core)) {
+  if (/^[^\d]*[-−]/.test(core) || /^\(.*\)$/.test(core) || /[-−]$/.test(core) || /\d\s?(DR|Dr|dr|D|S)$/.test(core)) {
     sign = -1;
-  } else if (/^\+|\+$/.test(core) || /\d\s?(CR|Cr|cr|C)$/.test(core)) {
+  } else if (/^\+|\+$/.test(core) || /\d\s?(CR|Cr|cr|C|H)$/.test(core)) {
     sign = 1;
   }
 
-  t = core.replace(/\s?(DR|Dr|dr|CR|Cr|cr|C|D)$/, '').replace(/[^\d.,]/g, '');
+  t = core.replace(/\s?(DR|Dr|dr|CR|Cr|cr|C|D|S|H)$/, '').replace(/[^\d.,]/g, '');
   if (!t) return undefined;
 
   const lastSep = Math.max(t.lastIndexOf('.'), t.lastIndexOf(','));
@@ -314,6 +327,7 @@ export function detectCurrency(text: string): string | undefined {
     const code = SYMBOL_TO_CODE[key];
     if (code) bump(code);
   }
+  for (const _ of text.matchAll(/\bnaira\b/gi)) bump('NGN', 2);
   let best: string | undefined;
   let bestN = 0;
   for (const [c, n] of counts) {

@@ -24,3 +24,4 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      - run: node packages/core/dist/cli.js apps/web/public/samples/us-signed-amounts.pdf --strict -o -

@@ -2,6 +2,18 @@
 
 Parse bank statement PDFs from **any bank, in any country** into structured transactions, then export CSV, OFX, QIF or JSON. Runs in browsers and Node. No runtime dependencies, and no network access.
 
+## One command
+
+```bash
+npx openstatement statement.pdf              # writes statement.csv
+npx openstatement ./statements --insights    # merges a folder, shows monthly totals and subscriptions
+npx openstatement statement.pdf --json -o -  # for scripts
+```
+
+Also `--excel`, `--ofx` and `--qif`. Needs Node.js 22.13 or newer. It runs on your computer and uploads nothing. `npx openstatement --help` lists every option.
+
+## Library
+
 ```bash
 npm install openstatement pdfjs-dist
 ```

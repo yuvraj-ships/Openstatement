@@ -22,6 +22,7 @@ import {
   resolveDate,
   toIso,
   trailingAmount,
+  usesDottedDayMonth,
 } from './tokens.js';
 import { NUMERIC_ROLES, roleForHeader } from './headers.js';
 import { findTemplate, matchTemplate } from './templates/index.js';
@@ -68,9 +69,12 @@ interface Row {
 }
 
 const OPENING =
-  /(opening|beginning|starting|previous|start)\s+balance|balance\s+(brought|b\/?f)|brought\s+forward|\bb\/f\b|anfangssaldo|alter\s+kontostand|saldo\s+(inicial|anterior|iniziale|precedente|vorher)|solde\s+(initial|pr[eé]c[eé]dent|d[eé]but|ancien)|ancien\s+solde|beginsaldo/i;
+  /(opening|beginning|starting|previous|start)\s+balance|balance\s+(brought|forward|b\/?f)|brought\s+forward|\bb\/f\b|anfangssaldo|alter\s+kontostand|saldo\s+(inicial|anterior|iniziale|precedente|vorher)|solde\s+(initial|pr[eé]c[eé]dent|d[eé]but|ancien)|ancien\s+solde|beginsaldo|vorig\s+saldo/i;
 const CLOSING =
-  /(closing|ending|final|new)\s+balance|balance\s+(carried|c\/?f)|carried\s+forward|\bc\/f\b|endsaldo|neuer\s+kontostand|saldo\s+(final|finale|actual|attuale)|solde\s+(final|nouveau)|nouveau\s+solde|eindsaldo/i;
+  /(closing|ending|final|new)\s+balance|balance\s+(carried|c\/?f)|carried\s+forward|\bc\/f\b|endsaldo|neuer\s+kontostand|saldo\s+(final|finale|actual|attuale)|solde\s+(final|nouveau)|nouveau\s+solde|eindsaldo|nieuw\s+saldo/i;
+/** The running total repeated at a page break. It has no date, unlike a transfer called "Übertrag". */
+const CARRIED_OVER =
+  /^\s*([àa]\s+reporter|report|[uü]bertrag(\s+(auf|von|vom|aus)\s+(blatt|seite)\s*\d*)?|a\s+riportare|riporto|suma\s+y\s+sigue|transporteren|transport)\s*:?\s*$/i;
 const DEFAULT_SKIP = [
   /\bpage\s+\d+\s*(of|\/)\s*\d+/i,
   /^\s*(seite|page|pagina|página)\s+\d+/i,
@@ -166,10 +170,17 @@ export function parseLines(input: TextLine[], options: ParseOptions = {}): Parse
       continue;
     }
     if (skip.some((re) => re.test(line.text))) continue;
+    if (!isCandidate(line) && CARRIED_OVER.test(wordsOf(line))) {
+      last = undefined;
+      continue;
+    }
 
     if (OPENING.test(line.text)) {
-      const amt = lastAmount(line);
+      // A summary box can print both on one line: "Opening balance 150.00   Closing balance 391.25".
+      const both = CLOSING.test(line.text);
+      const amt = both ? amountAfter(line, OPENING, CLOSING) : lastAmount(line);
       if (amt !== undefined && openingBalance === undefined) openingBalance = amt;
+      if (both) closingBalance = amountAfter(line, CLOSING, OPENING) ?? closingBalance;
       last = undefined;
       continue;
     }
@@ -389,19 +400,33 @@ function statementPages(lines: Line[], template: Template | undefined, warnings:
 }
 
 function lastAmount(line: Line): number | undefined {
-  const amounts = line.cells.filter((c) => c.kind === 'amount');
-  const tok = amounts[amounts.length - 1];
-  if (!tok) return undefined;
-  const p = parseAmount(tok.text);
+  return signedValue(line.cells.filter((c) => c.kind === 'amount').pop());
+}
+
+/** The first amount printed after a label, unless another label comes first. */
+function amountAfter(line: Line, label: RegExp, other: RegExp): number | undefined {
+  const at = line.cells.findIndex((c) => label.test(c.text));
+  if (at < 0) return undefined;
+  const next = line.cells.slice(at + 1).find((c) => c.kind === 'amount' || other.test(c.text));
+  return next?.kind === 'amount' ? signedValue(next) : undefined;
+}
+
+function signedValue(cell: Cell | undefined): number | undefined {
+  const p = cell && parseAmount(cell.text);
   return p ? p.value * (p.sign === -1 ? -1 : 1) : undefined;
+}
+
+/** The line without its amounts and dates. */
+function wordsOf(line: Line): string {
+  return line.cells.filter((c) => c.kind === 'text').map((c) => c.text).join(' ');
 }
 
 // ---------------------------------------------------------------------------
 // Tokenising
 // ---------------------------------------------------------------------------
 
-function classify(text: string, strict: boolean): Kind {
-  if (isDate(text)) return 'date';
+function classify(text: string, strict: boolean, dotted: boolean): Kind {
+  if (isDate(text, dotted)) return 'date';
   if (isAmount(text, strict)) {
     if (!strict && !/[.,'’   ]/.test(text) && text.replace(/\D/g, '').length > 6) return 'text';
     return 'amount';
@@ -413,17 +438,17 @@ function classify(text: string, strict: boolean): Kind {
  * Split a text run into date / text / amount pieces. Some PDFs put a whole row in one run,
  * e.g. "03/01/2026 Coffee Shop 4.50 1,204.10".
  */
-function splitCell(c: TextCell, strict: boolean): Cell[] {
+function splitCell(c: TextCell, strict: boolean, dotted: boolean): Cell[] {
   const text = c.text.replace(/\s+/g, ' ').trim();
   if (!text) return [];
   const charW = c.width / Math.max(c.text.length, 1);
   const mk = (t: string, from: number, kind: Kind): Cell => {
     const cell: Cell = { text: t, x0: c.x + from * charW, x1: c.x + (from + t.length) * charW, kind };
-    if (kind === 'date') cell.date = readDate(t);
+    if (kind === 'date') cell.date = readDate(t, dotted);
     return cell;
   };
 
-  const whole = classify(text, strict);
+  const whole = classify(text, strict, dotted);
   if (whole !== 'text') return [mk(text, 0, whole)];
 
   const out: Cell[] = [];
@@ -436,7 +461,7 @@ function splitCell(c: TextCell, strict: boolean): Cell[] {
   const words = text.split(' ');
   for (let n = Math.min(4, words.length - 1); n >= 1; n--) {
     const prefix = words.slice(0, n).join(' ');
-    if (isDate(prefix)) {
+    if (isDate(prefix, dotted)) {
       out.push(mk(prefix, 0, 'date'));
       start = prefix.length + 1;
       break;
@@ -454,15 +479,16 @@ function splitCell(c: TextCell, strict: boolean): Cell[] {
     rest = rest.slice(0, at).trimEnd();
   }
   if (rest.trim()) {
-    const kind = classify(rest.trim(), strict);
+    const kind = classify(rest.trim(), strict, dotted);
     out.push(mk(rest.trim(), start, kind));
   }
   return done();
 }
 
 function prepare(input: TextLine[], strict: boolean): Line[] {
+  const dotted = usesDottedDayMonth(input.map((l) => l.cells.map((c) => c.text).join(' ')).join('\n'));
   return input.map((l) => {
-    const cells = [...l.cells].sort((a, b) => a.x - b.x).flatMap((c) => splitCell(c, strict));
+    const cells = [...l.cells].sort((a, b) => a.x - b.x).flatMap((c) => splitCell(c, strict, dotted));
     return { page: l.page, y: l.y, cells, text: cells.map((c) => c.text).join(' ') };
   });
 }
@@ -707,6 +733,7 @@ function buildRow(line: Line, columns: Column[], sectionSign: -1 | 0 | 1, inheri
       row.reference.push(cell.text);
       return;
     }
+    if (/^[-–—]+$/.test(cell.text)) return; // a dash printed in an empty column
     row.description.push(cell.text);
   });
   return row;

@@ -2,7 +2,7 @@
  * Synthetic bank statements for tests and the web demo.
  *
  * Every bank, person and number here is made up. We generate real PDFs from these specs so the
- * parser is tested end-to-end (PDF â†’ text â†’ transactions) without anyone's real statement.
+ * parser is tested end-to-end (PDF → text → transactions) without anyone's real statement.
  * Each sample mimics a different regional style: date order, number format, column layout,
  * debit/credit vs signed amounts, multi-line descriptions, multiple pages, newest-first order.
  */
@@ -88,7 +88,7 @@ const us: Sample = {
   description: 'MM/DD/YYYY dates, one signed Amount column, running balance',
   currency: 'USD',
   opening: 1850.25,
-  preamble: ['NORTHWIND BANK', 'Everyday Checking â€” Account ending 4821', 'Statement period: 01/01/2026 to 01/31/2026', 'All amounts in USD'],
+  preamble: ['NORTHWIND BANK', 'Everyday Checking — Account ending 4821', 'Statement period: 01/01/2026 to 01/31/2026', 'All amounts in USD'],
   columns: [
     { header: 'Date', x: 40, width: 60, align: 'left', cell: (t) => mdy(t.date) },
     { header: 'Description', x: 115, width: 270, align: 'left', cell: (t) => t.description },
@@ -144,7 +144,7 @@ const de: Sample = {
   description: 'DD.MM.YYYY dates, value date, 1.234,56 amounts, German headers',
   currency: 'EUR',
   opening: 3200.4,
-  preamble: ['Bergwerk Bank AG', 'Kontoauszug Nr. 1/2026', 'IBAN DE00 0000 0000 0000 0000 00', 'WÃ¤hrung: EUR'],
+  preamble: ['Bergwerk Bank AG', 'Kontoauszug Nr. 1/2026', 'IBAN DE00 0000 0000 0000 0000 00', 'Währung: EUR'],
   columns: [
     { header: 'Buchungstag', x: 40, width: 60, align: 'left', cell: (t) => dotted(t.date) },
     { header: 'Valuta', x: 105, width: 55, align: 'left', cell: (t) => dotted(addDays(t.date, 1)) },
@@ -336,7 +336,7 @@ export function expected(s: Sample): { date: string; amount: number; balance: nu
 
 export async function renderSamplePdf(s: Sample): Promise<Uint8Array> {
   const pdf = await PDFDocument.create();
-  pdf.setTitle(`${s.title} â€” synthetic sample statement`);
+  pdf.setTitle(`${s.title} — synthetic sample statement`);
   pdf.setProducer('openstatement sample generator');
   const font = await pdf.embedFont(StandardFonts.Helvetica);
   const bold = await pdf.embedFont(StandardFonts.HelveticaBold);

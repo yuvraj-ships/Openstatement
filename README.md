@@ -8,7 +8,7 @@
 
 Any bank · any country · free forever · your statement never leaves your device
 
-[**Try it →**](https://yuvraj-ships.github.io/Openstatement/) · [Use the library](#use-it-as-a-library) · [Add your bank](CONTRIBUTING.md#add-your-bank-in-5-minutes)
+[**Try it →**](https://yuvraj-ships.github.io/Openstatement/) · [Use the command](#use-it-from-the-terminal) · [Use the library](#use-it-as-a-library) · [Add your bank](CONTRIBUTING.md#add-your-bank-in-5-minutes)
 
 [![CI](https://github.com/yuvraj-ships/Openstatement/actions/workflows/ci.yml/badge.svg)](https://github.com/yuvraj-ships/Openstatement/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/openstatement.svg?color=d9541e)](https://www.npmjs.com/package/openstatement)
@@ -53,6 +53,35 @@ PDF ──pdf.js──▶ positioned text ──▶ find rows (date + amounts) �
 3. **Detect formats**: day/month order from impossible values (`25/02` must be DMY) or, if every day is ≤ 12, from which order reads chronologically. Decimal separator by majority vote.
 4. **Map columns** from the header row (multilingual keywords), or — with no header — by clustering the positions of numbers on the page.
 5. **Verify** every amount against the change in running balance, flipping signs where the balance proves the columns were swapped.
+
+## Use it from the terminal
+
+One command, nothing to install first (needs [Node.js](https://nodejs.org) 22.13 or newer). It runs on your computer and uploads nothing.
+
+```bash
+npx openstatement statement.pdf
+```
+
+```
+statement.pdf  9 transactions, 2026-01-02 to 2026-01-28, in USD 2,540.00, out USD 1,486.73
+  ✓ All 9 running balances add up.
+Saved statement.csv
+```
+
+| You want | Run |
+| --- | --- |
+| A file for Excel | `npx openstatement statement.pdf --excel` |
+| A file for GnuCash, YNAB, Firefly III… | `npx openstatement statement.pdf --ofx` (or `--qif`) |
+| A whole folder of months in one file | `npx openstatement ./statements` |
+| One file per PDF instead | `npx openstatement ./statements --separate` |
+| Monthly totals and repeating payments | `npx openstatement ./statements --insights` |
+| JSON for a script | `npx openstatement statement.pdf --json -o -` |
+
+- **Protected PDFs:** it asks for the password without showing it. In scripts, set `OPENSTATEMENT_PASSWORD`.
+- **Your files are safe:** it never replaces a file that already exists unless you add `--force`.
+- **For scripts:** `--strict` exits with code 3 unless the balances on the statement confirm every amount. Messages go to stderr, so piping stays clean.
+
+`npx openstatement --help` lists every option.
 
 ## Use it as a library
 
@@ -122,6 +151,7 @@ packages/core/          the `openstatement` npm library (no runtime dependencies
   src/headers.ts        multilingual column-header keywords
   src/categorize.ts     spending categories
   src/export.ts         CSV, OFX, QIF, JSON, template export
+  src/cli/              the `npx openstatement` command
   src/templates/        region presets and community bank templates
   test/fixtures/        synthetic statements rendered to real PDFs for tests
 apps/web/               the static web app (Vite, no framework, no backend)
@@ -129,7 +159,7 @@ apps/web/               the static web app (Vite, no framework, no backend)
 
 ## Testing without real statements
 
-Nobody should commit a real bank statement. The test suite **generates PDFs from fictional banks** in several regional styles (US, UK, German, Indian, Singaporean, Japanese) and checks every parsed date, amount and balance. The same PDFs power the "Try a sample" buttons in the app. Run `npm run samples` to regenerate them.
+Nobody should commit a real bank statement. The test suite **generates PDFs from fictional banks** in several regional styles (US, UK, Irish, German, French, Spanish, Italian, Dutch, Nigerian, Indian, Singaporean, Japanese) and checks every parsed date, amount and balance. The same PDFs power the "Try a sample" buttons in the app. Run `npm run samples` to regenerate them.
 
 ## Roadmap
 
@@ -138,7 +168,6 @@ Nobody should commit a real bank statement. The test suite **generates PDFs from
 - [ ] Credit-card statements (statement date vs posting date, minimum payment sections)
 - [ ] Real `.xlsx` export
 - [ ] Offline support (installable PWA)
-- [ ] CLI: `npx openstatement statement.pdf --csv`
 - [ ] OCR for scanned statements (local, with Tesseract.js)
 
 ## Contributing
