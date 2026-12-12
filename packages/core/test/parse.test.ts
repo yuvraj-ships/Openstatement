@@ -82,7 +82,7 @@ describe('parseLines', () => {
   });
 
   it('warns on scanned PDFs', () => {
-    expect(parseLines([]).meta.warnings[0]).toMatch(/scanned/);
+    expect(parseLines([]).meta.warnings[0]).toMatch(/looks like a scan/);
   });
 
   it('infers the year for dates without one, across a year boundary', () => {

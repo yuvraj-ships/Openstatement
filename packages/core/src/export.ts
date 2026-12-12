@@ -158,6 +158,7 @@ export function toJSON(result: ParseResult): string {
       closingBalance: meta.closingBalance,
       balanceCheck: meta.balanceCheck,
       confidence: meta.confidence,
+      scannedPages: meta.scannedPages,
       warnings: meta.warnings,
       transactions,
     },

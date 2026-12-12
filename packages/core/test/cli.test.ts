@@ -3,9 +3,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { loadScanReader } from '../src/cli/ocr.js';
 import { loadPdfJs } from '../src/cli/pdfjs.js';
 import { type Io, run, verdict } from '../src/cli/run.js';
 import { creditCard, renderSamplePdf, samples } from './fixtures/samples.js';
+import { scanPdf } from './fixtures/scan.js';
 
 const protectedPdf = fileURLToPath(new URL('./fixtures/protected.pdf', import.meta.url)); // password: harbour-demo
 let dir: string;
@@ -182,5 +184,40 @@ describe('options', () => {
     expect(verdict(meta).state).toBe('unknown');
     expect(verdict({ ...meta, balanceCheck: { checked: 3, matched: 2 } }).state).toBe('bad');
     expect(verdict({ ...meta, balanceCheck: { checked: 0, matched: 0, total: { expected: 1, found: 2, matched: false } } }).state).toBe('bad');
+  });
+});
+
+describe('scans', () => {
+  const putScan = async (name: string) => writeFileSync(join(dir, name), await scanPdf(await renderSamplePdf(samples.find((s) => s.id === 'uk-paid-in-out')!)));
+
+  it('explains what to do when the OCR packages are not installed', async () => {
+    await putScan('scan.pdf');
+    for (const more of [{}, { loadScanReader: async () => undefined }]) {
+      const r = await cli(['scan.pdf'], more);
+      expect(r.code).toBe(1);
+      expect(r.err).toContain('This PDF is a scan');
+      expect(r.err).toMatch(/npx -p openstatement .*"@napi-rs\/canvas" openstatement "scan\.pdf"/);
+      expect(existsSync(join(dir, 'scan.csv'))).toBe(false);
+    }
+  });
+
+  it('reads them when the packages are there, starting the reader once', async () => {
+    await putScan('a.pdf');
+    await putScan('b.pdf');
+    let started = 0;
+    const r = await cli(['a.pdf', 'b.pdf', '--separate', '--strict'], { loadScanReader: () => (started++, loadScanReader()) });
+    expect(r).toMatchObject({ code: 0, out: '' });
+    expect(started).toBe(1);
+    expect(r.err).toContain('Reading scanned page 1 of 1');
+    expect(r.err).toContain('All 7 running balances add up.');
+    expect(r.err).toContain('This was read from a scan');
+    expect(read('a.csv')).toContain('2026-01-02,TESCO STORES 2231,-42.18');
+    expect(existsSync(join(dir, 'eng.traineddata'))).toBe(false);
+  }, 120_000);
+
+  it('never loads the reader for a normal PDF', async () => {
+    await put('uk-paid-in-out', 'a.pdf');
+    const r = await cli(['a.pdf'], { loadScanReader: () => Promise.reject(new Error('should not load')) });
+    expect(r.code).toBe(0);
   });
 });

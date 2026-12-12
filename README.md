@@ -33,6 +33,7 @@ OpenStatement does it for free, on your own device. The web app ships with a Con
 - ✅ **Adds it all up** — checks that opening balance + every transaction = closing balance to the cent, even on statements with no running-balance column.
 - ✅ **Finds the statement in a bundle** — if the PDF also contains an invoice or a bill of lading, only the statement pages are read.
 - 🧩 **Handles messy layouts** — multi-line descriptions, multi-page statements, newest-first order, rows without dates, value dates, `DR`/`CR` markers, `(brackets)` and trailing minus signs.
+- 📷 **Scanned statements** — pages that are only pictures are read on your device, then checked against the balances.
 - 🔑 **Password-protected PDFs** — unlock them locally (many banks send these).
 - 📤 **Exports** — CSV, Excel-friendly CSV, **OFX** and **QIF** (GnuCash, YNAB, Actual Budget, Firefly III, Quicken, MoneyMoney…), JSON.
 - 🏷️ **Spending categories** — simple, transparent keyword rules anyone can extend.
@@ -95,6 +96,27 @@ OpenStatement recognises card statements and tries each of those readings. It ke
 
 Not recognised? Pick **Credit card** under "Fix the reading", or use `--account card`.
 
+## Scanned statements
+
+Some statements are pictures of pages, with no text inside. OpenStatement reads those with [Tesseract](https://github.com/naptha/tesseract.js), on your own device.
+
+**On the website** it just works. The first scan downloads the reader (about 7 MB) from the same site, and a page then takes around 10 seconds.
+
+**In the terminal** it needs three more packages (about 100 MB), so normal PDFs stay quick to install:
+
+```bash
+npx -p openstatement -p "tesseract.js@7" -p "@tesseract.js-data/eng" -p "@napi-rs/canvas" openstatement scan.pdf
+```
+
+Reading a picture can go wrong, so it is careful:
+
+- Every amount is checked against the printed balances, like in any other PDF.
+- If one digit is off and the balances on both sides prove what it must be, it is corrected, and you are told which one.
+- If nothing confirms an amount, or an amount can't be read, it says so.
+- Balances can't check dates and descriptions. Give those a quick look.
+
+Clean scans at 200 dpi or more work well. Blurry, low-quality ones get misread more often. It knows the English alphabet only, so accents can be lost (`Wahrung` instead of `Währung`).
+
 ## Use it as a library
 
 ```bash
@@ -118,6 +140,7 @@ await writeFile('statement.csv', toCSV(result.transactions));
 | Option | Description |
 | --- | --- |
 | `password` | Password for protected PDFs. Throws `PdfPasswordError` if missing/wrong. |
+| `ocr` | Reads pages that are pictures. See below. |
 | `dateOrder` | Force `'DMY'`, `'MDY'` or `'YMD'`. |
 | `numberFormat` | Force `{ decimal: ',' }` or `{ decimal: '.' }`. |
 | `currency` | ISO code, e.g. `'EUR'`. Detected automatically otherwise. |
@@ -126,6 +149,21 @@ await writeFile('statement.csv', toCSV(result.transactions));
 | `categorize` | Set `false` to skip categories. |
 
 Already have the text lines (e.g. from another PDF library)? Use `parseLines(lines, options)` directly.
+
+**Scanned statements:** pass an OCR engine. It is only called for pages without text. `tesseractOcr` wraps a Tesseract.js worker:
+
+```ts
+import { createWorker } from 'tesseract.js';
+import { createCanvas } from '@napi-rs/canvas'; // in browsers: make a <canvas> and leave out toImage
+import { parsePdf, tesseractOcr } from 'openstatement';
+
+const worker = await createWorker('eng');
+const ocr = tesseractOcr({ worker, createCanvas, toImage: (canvas) => canvas.toBuffer('image/png') });
+const result = await parsePdf(pdf, { pdfjs, ocr });
+await worker.terminate();
+```
+
+By default Tesseract.js downloads its language file from a public CDN. Your statement isn't sent, but set `langPath` if you want it fully offline.
 
 **Several statements and insights:**
 
@@ -163,6 +201,7 @@ packages/core/          the `openstatement` npm library (no runtime dependencies
   src/headers.ts        multilingual column-header keywords
   src/categorize.ts     spending categories
   src/card.ts           credit card statements
+  src/ocr.ts            scanned statements
   src/export.ts         CSV, OFX, QIF, JSON, template export
   src/cli/              the `npx openstatement` command
   src/templates/        region presets and community bank templates
@@ -180,7 +219,7 @@ Nobody should commit a real bank statement. The test suite **generates PDFs from
 - [ ] Bank templates contributed by the community
 - [ ] Real `.xlsx` export
 - [ ] Offline support (installable PWA)
-- [ ] OCR for scanned statements (local, with Tesseract.js)
+- [ ] Scans in languages other than English
 
 ## Contributing
 

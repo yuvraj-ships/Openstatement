@@ -14,5 +14,9 @@
     "@fontsource/instrument-serif": "^5.3.0",
     "openstatement": "*",
     "pdfjs-dist": "^6.5.438"
+  },
+  "devDependencies": {
+    "@tesseract.js-data/eng": "^1.0.0",
+    "tesseract.js": "^7.0.0"
   }
 }

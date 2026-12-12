@@ -11,6 +11,8 @@ export interface TextLine {
   /** Vertical position (distance from the top of the page, in points). */
   y: number;
   cells: TextCell[];
+  /** Read from a picture with OCR, so characters can be wrong. */
+  scanned?: boolean;
 }
 
 /** Order of day / month / year in numeric dates like 03/04/2026. */
@@ -109,6 +111,8 @@ export interface BalanceCheck {
    * balances, so it also works for statements without a running-balance column.
    */
   total?: { expected: number; found: number; matched: boolean };
+  /** Scans only: amounts before the first balance or after the last one, which nothing confirms. */
+  unconfirmed?: number;
 }
 
 export interface ParseResult {
@@ -127,6 +131,8 @@ export interface ParseResult {
     balanceCheck: BalanceCheck;
     /** 0–1. How sure the parser is that money in / money out is correct. */
     confidence: number;
+    /** How many pages were pictures, read with OCR. */
+    scannedPages?: number;
     warnings: string[];
   };
 }

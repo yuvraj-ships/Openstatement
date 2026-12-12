@@ -130,7 +130,7 @@ export function parseLines(input: TextLine[], options: ParseOptions = {}): Parse
   const card = accountType === 'card';
 
   if (input.length === 0 || fullText.trim().length === 0) {
-    warnings.push('No text found. This PDF may be a scanned image — OCR is not supported yet.');
+    warnings.push('No text found. This PDF looks like a scan: pictures of pages. Scans need OCR to be read.');
   } else if (candidates.length === 0) {
     warnings.push('No transaction rows found. Try picking columns manually or a different date format.');
   }
@@ -304,7 +304,14 @@ export function parseLines(input: TextLine[], options: ParseOptions = {}): Parse
   let checked = 0;
   let matched = 0;
   let unknownSign = 0;
+  let startsUnconfirmed = 0;
   const transactions: Transaction[] = [];
+  const scanned = new Set(input.filter((l) => l.scanned).map((l) => l.page));
+  const corrected: string[] = [];
+  /** Amounts since the last balance that agreed. Nothing has confirmed these yet. */
+  let unconfirmed = 0;
+  /** The previous balance agreed with the row before it, so it can be used to repair the next one. */
+  let solid = false;
 
   for (const [i, { row, date, valueDate }] of txs.entries()) {
     let amount: number;
@@ -321,19 +328,42 @@ export function parseLines(input: TextLine[], options: ParseOptions = {}): Parse
       signKnown = sign !== 0;
     }
 
+    unconfirmed++;
+    if (solid && scanned.has(row.page) && row.balance !== undefined && prevBalance !== undefined) {
+      const next = txs[i + 1]?.row;
+      const fixed = repairMisread(prevBalance, amount, row.balance, {
+        ...(next ? { amount: settled ? Math.abs(settled.amounts[i + 1]!) : sizeOf(next) } : {}),
+        balance: next ? next.balance && (settled ? settled.balance({ value: Math.abs(next.balance), mark: next.balanceMark }) : next.balance) : closingBalance,
+      });
+      if (fixed) {
+        if (fixed.amount !== undefined) corrected.push(`${date}: ${Math.abs(fixed.amount).toFixed(2)} was first read as ${Math.abs(amount).toFixed(2)}`);
+        else corrected.push(`${date}: the balance ${fixed.balance.toFixed(2)} was first read as ${row.balance.toFixed(2)}`);
+        amount = fixed.amount ?? amount;
+        row.balance = fixed.balance;
+      }
+    }
+
     if (row.balance !== undefined && prevBalance !== undefined) {
       const diff = round2(row.balance - prevBalance);
       checked++;
       if (near(diff, amount)) {
         matched++;
+        unconfirmed = 0;
         signKnown = true;
       } else if (near(diff, -amount)) {
         // Columns were swapped, or the amount was unsigned: the balance tells us the truth.
         amount = -amount;
         matched++;
+        unconfirmed = 0;
         signKnown = true;
       }
     }
+    // The first balance on the page: nothing to compare it with, so its row stays unconfirmed.
+    if (row.balance !== undefined && prevBalance === undefined) {
+      startsUnconfirmed = unconfirmed;
+      unconfirmed = 0;
+    }
+    solid = row.balance !== undefined && checked > 0 && unconfirmed === 0;
     if (!signKnown) unknownSign++;
 
     if (row.balance !== undefined) prevBalance = row.balance;
@@ -394,6 +424,28 @@ export function parseLines(input: TextLine[], options: ParseOptions = {}): Parse
     );
   }
 
+  const scannedPages = scanned.size;
+  // A dated line whose amount came out as something that isn't a number would otherwise just vanish.
+  const unreadable = input.length && scannedPages ? lines.filter((l) => scanned.has(l.page) && lostAmount(l)) : [];
+  if (unreadable.length > 0) {
+    warnings.push(
+      `Couldn't read the amount in ${unreadable.length} line${unreadable.length === 1 ? '' : 's'}: ${unreadable.slice(0, 3).map((l) => `"${l.text}"`).join(', ')}.`,
+    );
+  }
+  if (corrected.length > 0) {
+    warnings.push(`Fixed ${corrected.length} misread number${corrected.length === 1 ? '' : 's'} using the balances around ${corrected.length === 1 ? 'it' : 'them'}. ${corrected.join('; ')}.`);
+  }
+  const notConfirmed = scannedPages > 0 && !total && checked > 0 && matched === checked ? startsUnconfirmed + unconfirmed : 0;
+  if (scannedPages > 0 && transactions.length > 0 && !total) {
+    if (checked === 0) {
+      warnings.push('This is a scan, and it prints no balances to check the amounts against. Please compare them with the original.');
+    } else if (notConfirmed > 0) {
+      const which = startsUnconfirmed ? `the first ${startsUnconfirmed === 1 ? 'amount' : `${startsUnconfirmed} amounts`}` : '';
+      const tail = unconfirmed ? `the last ${unconfirmed === 1 ? 'amount' : `${unconfirmed} amounts`}` : '';
+      warnings.push(`This is a scan, and no balance confirms ${[which, tail].filter(Boolean).join(' or ')}. Please compare with the original.`);
+    }
+  }
+
   let confidence: number;
   if (transactions.length === 0) confidence = 0;
   else if (checked > 0) confidence = matched / checked;
@@ -417,7 +469,8 @@ export function parseLines(input: TextLine[], options: ParseOptions = {}): Parse
       columns,
       ...(openingBalance !== undefined ? { openingBalance } : {}),
       ...(closingBalance !== undefined ? { closingBalance } : {}),
-      balanceCheck: { checked, matched, ...(total ? { total } : {}) },
+      balanceCheck: { checked, matched, ...(total ? { total } : {}), ...(notConfirmed ? { unconfirmed: notConfirmed } : {}) },
+      ...(scannedPages ? { scannedPages } : {}),
       confidence: Math.round(confidence * 100) / 100,
       warnings,
     },
@@ -864,6 +917,48 @@ function guessYear(rows: Row[], text: string): number {
   const inText = [...text.matchAll(/\b(19[89]\d|20\d{2})\b/g)].map((m) => Number(m[1]));
   if (inText.length) return Math.max(...inText);
   return new Date().getFullYear();
+}
+
+/** On a scan: starts with a date, ends with something that has digits in it, but has no amount. */
+function lostAmount(l: Line): boolean {
+  const last = l.cells[l.cells.length - 1];
+  return l.cells.length >= 3 && l.cells[0]!.kind === 'date' && !l.cells.some((c) => c.kind === 'amount') && /\d.*[.,]\S|[.,]\d/.test(last!.text) && last!.kind === 'text' && !/\p{L}{3}/u.test(last!.text);
+}
+
+/** The size of a row's amount, whichever column it is in. */
+function sizeOf(r: Row): number {
+  return Math.abs(r.debit !== undefined || r.credit !== undefined ? (r.credit ?? 0) - (r.debit ?? 0) : (r.amount ?? 0));
+}
+
+/**
+ * OCR sometimes gets one digit wrong. When the previous balance and the one after agree on what a
+ * number must be, and what was read is only one digit away from it, use that.
+ */
+function repairMisread(
+  before: number,
+  amount: number,
+  balance: number,
+  next: { amount?: number; balance?: number },
+): { amount?: number; balance: number } | undefined {
+  const diff = round2(balance - before);
+  if (near(Math.abs(diff), Math.abs(amount)) || next.balance === undefined) return undefined;
+  // Does the next row (or the closing balance) follow from this balance?
+  const follows = (b: number) => near(Math.abs(round2(next.balance! - b)), next.amount ?? 0);
+  if (follows(balance)) return diff !== 0 && oneDigitApart(diff, amount) ? { amount: diff, balance } : undefined;
+  for (const b of [round2(before + amount), round2(before - amount)]) {
+    if (follows(b) && oneDigitApart(b, balance)) return { balance: b };
+  }
+  return undefined;
+}
+
+/** Is one number the other with a single digit changed, added or missing? */
+function oneDigitApart(a: number, b: number): boolean {
+  let [s, t] = [Math.abs(a).toFixed(2).replace('.', ''), Math.abs(b).toFixed(2).replace('.', '')];
+  if (s.length > t.length) [s, t] = [t, s];
+  if (t.length - s.length > 1) return false;
+  let i = 0;
+  while (i < s.length && s[i] === t[i]) i++;
+  return s.length === t.length ? s.slice(i + 1) === t.slice(i + 1) : s.slice(i) === t.slice(i + 1);
 }
 
 function near(a: number, b: number): boolean {

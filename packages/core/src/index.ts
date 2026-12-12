@@ -1,6 +1,7 @@
 export * from './types.js';
 export { parseLines } from './parse.js';
 export { readPdf, parsePdf, PdfPasswordError, type PdfJsLike, type ReadPdfOptions } from './pdf.js';
+export { tesseractOcr, type OcrEngine, type OcrPage, type OcrSource, type OcrWord, type TesseractLike, type TesseractOcrOptions } from './ocr.js';
 export { toCSV, toOFX, toQIF, toJSON, templateFromResult, type CsvOptions, type OfxOptions } from './export.js';
 export { templates, findTemplate, matchTemplate, validateTemplate } from './templates/index.js';
 export { categorize, CATEGORY_RULES, CARD_PAYMENT_CATEGORY } from './categorize.js';

@@ -4,8 +4,10 @@ import { parseArgs } from 'node:util';
 import { toCSV, toJSON, toOFX, toQIF } from '../export.js';
 import { getInsights } from '../insights.js';
 import { mergeStatements } from '../merge.js';
+import type { OcrEngine } from '../ocr.js';
 import { type PdfJsLike, PdfPasswordError, parsePdf } from '../pdf.js';
 import type { AccountType, DateOrder, ParseResult } from '../types.js';
+import { SCAN_COMMAND, type ScanReader } from './ocr.js';
 
 export interface Io {
   cwd: string;
@@ -17,6 +19,8 @@ export interface Io {
   color: boolean;
   version: string;
   loadPdfJs(): Promise<PdfJsLike>;
+  /** Undefined when the optional OCR packages aren't installed. */
+  loadScanReader?(): Promise<ScanReader | undefined>;
   /** Ask for a password without showing it. Undefined when nobody is there to answer. */
   askPassword?(question: string): Promise<string | undefined>;
 }
@@ -58,6 +62,10 @@ Reading
   --currency <code>       such as EUR, if it isn't detected
   --account <type>        bank or card, if a credit card isn't recognised
   --strict                exit with code 3 unless the balances confirm every amount
+
+Scans (pages that are pictures)
+  Reading these needs three more packages, about 100 MB on disk:
+  ${SCAN_COMMAND} scan.pdf
 
   -h, --help    -v, --version
 
@@ -134,17 +142,24 @@ async function main(argv: string[], io: Io): Promise<number> {
   const passwords = [opts.password, io.env.OPENSTATEMENT_PASSWORD].filter((p): p is string => !!p);
   const statements: Statement[] = [];
   const failed: string[] = [];
+  const scans = scanReading(io, say);
   let unverified = 0;
   for (const path of files) {
     const name = displayName(path, files);
     try {
       const data = await readFile(path);
       if (!data.subarray(0, 1024).includes('%PDF')) throw new Error('This is not a PDF file.');
-      const result = await open(data, name, pdfjs, passwords, io, {
+      const pictures = scans.forFile();
+      const result = await open(data, name, pdfjs, passwords, io, pictures.ocr, {
         ...(dateOrder ? { dateOrder: dateOrder as DateOrder } : {}),
         ...(currency ? { currency } : {}),
         ...(account ? { accountType: account as AccountType } : {}),
       });
+      const unread = [...pictures.unread].sort((a, b) => a - b);
+      if (result.transactions.length === 0 && unread.length > 0) throw new Error(scanHelp(path, io.cwd));
+      if (unread.length > 0) {
+        result.meta.warnings.push(`Page ${unread.join(', ')} ${unread.length === 1 ? 'is a picture and was' : 'are pictures and were'} not read. To include scans, run: ${SCAN_COMMAND}`);
+      }
       if (result.transactions.length === 0) {
         throw new Error(result.meta.warnings[0] ?? 'No transactions found.');
       }
@@ -155,11 +170,13 @@ async function main(argv: string[], io: Io): Promise<number> {
       const mark = { ok: paint.green('✓'), unknown: paint.yellow('?'), bad: paint.red('!') }[check.state];
       (check.state === 'bad' && opts.quiet ? (t: string) => problem(`${name}: ${t}`) : say)(`  ${mark} ${check.text}`);
       for (const w of result.meta.warnings) say(`  ${paint.yellow('!')} ${w}`);
+      if (result.meta.scannedPages) say('  This was read from a scan: balances can\'t check dates and descriptions, so give those a quick look.');
     } catch (err) {
       failed.push(name);
       problem(`${paint.bold(name)}\n  ${paint.red('✗')} ${message(err)}`);
     }
   }
+  await scans.close();
   if (statements.length === 0) return EXIT.failed;
 
   // 2. Save.
@@ -285,6 +302,37 @@ function displayName(path: string, all: string[]): string {
 // Reading
 // ---------------------------------------------------------------------------
 
+/** The scan reader is started for the first page that needs it, and shared by every file. */
+function scanReading(io: Io, say: (text: string) => void) {
+  let starting: Promise<ScanReader | undefined> | undefined;
+  return {
+    forFile() {
+      const unread = new Set<number>();
+      const ocr: OcrEngine = async (page, at) => {
+        const reader = await (starting ??= io.loadScanReader?.() ?? Promise.resolve(undefined));
+        if (!reader) {
+          unread.add(at.page);
+          return { words: [], scale: 1 };
+        }
+        say(`Reading scanned page ${at.page} of ${at.pages}…`);
+        return reader.ocr(page, at);
+      };
+      return { ocr, unread };
+    },
+    close: async () => (await starting?.catch(() => undefined))?.close(),
+  };
+}
+
+function scanHelp(path: string, cwd: string): string {
+  const shown = relative(cwd, path) || path;
+  return [
+    'This PDF is a scan: its pages are pictures, with no text in them.',
+    '  Reading it needs three more packages (about 100 MB, once). It still runs on this computer:',
+    `    ${SCAN_COMMAND} "${shown}"`,
+    '  Or open it on https://yuvraj-ships.github.io/Openstatement/ which reads scans without installing anything.',
+  ].join('\n');
+}
+
 /** Parse one PDF, trying passwords that already worked before asking for a new one. */
 async function open(
   data: Uint8Array,
@@ -292,11 +340,12 @@ async function open(
   pdfjs: PdfJsLike,
   passwords: string[],
   io: Io,
+  ocr: OcrEngine,
   options: { dateOrder?: DateOrder; currency?: string; accountType?: AccountType },
 ): Promise<ParseResult> {
   const attempt = async (password?: string) => {
     try {
-      return await parsePdf(data, { pdfjs, ...(password ? { password } : {}), ...options });
+      return await parsePdf(data, { pdfjs, ocr, ...(password ? { password } : {}), ...options });
     } catch (err) {
       if (err instanceof PdfPasswordError) return undefined;
       if ((err as { name?: string })?.name === 'InvalidPDFException') throw new Error('This PDF is damaged and can\'t be opened.');
@@ -392,6 +441,7 @@ function render(statements: Statement[], result: ParseResult, format: Format, se
         closingBalance: meta.closingBalance,
         balanceCheck: meta.balanceCheck,
         confidence: meta.confidence,
+        scannedPages: meta.scannedPages,
         warnings: meta.warnings,
       })),
       transactions: result.transactions,
@@ -411,10 +461,11 @@ function nextTo(pdf: string, format: Format): string {
 
 /** Do the balances printed on the statement confirm what was read? */
 export function verdict(meta: ParseResult['meta']): { state: 'ok' | 'unknown' | 'bad'; text: string } {
-  const { checked, matched, total } = meta.balanceCheck;
+  const { checked, matched, total, unconfirmed } = meta.balanceCheck;
   const card = meta.accountType === 'card';
   if (matched < checked) return { state: 'bad', text: `Only ${matched} of ${checked} running balances add up. Please check the rows.` };
   if (total && !total.matched) return { state: 'bad', text: `The transactions don't add up to the ${card ? 'new' : 'closing'} balance. Please check the rows.` };
+  if (unconfirmed) return { state: 'unknown', text: `The balances confirm all but ${unconfirmed} amount${unconfirmed === 1 ? '' : 's'}.` };
   if (checked > 0) return { state: 'ok', text: checked === 1 ? 'The running balance adds up.' : `All ${checked} running balances add up.` };
   if (total) return { state: 'ok', text: card ? 'Previous balance, payments and purchases add up to the new balance.' : 'Opening balance + every transaction = closing balance.' };
   return { state: 'unknown', text: 'This statement has no balances to check against. Please look the rows over.' };

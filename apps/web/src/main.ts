@@ -31,6 +31,8 @@ import {
   type Transaction,
 } from 'openstatement';
 
+import { ScanReaderError, scanReader } from './scan';
+
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 const lib = pdfjs as unknown as PdfJsLike;
 
@@ -78,6 +80,7 @@ interface FileItem {
 }
 
 let statements: Statement[] = [];
+let scanReaderFailed = false;
 /** Which statement the "Fix the reading" panel edits. */
 let active = 0;
 /** The combined view across all statements. */
@@ -120,10 +123,14 @@ function askPassword(name: string, reason: 'required' | 'incorrect'): Promise<st
   });
 }
 
+const scans = scanReader((text) => setStatus(text));
+/** Batches of files being read. The scan reader is shared, so only the last one closes it. */
+let readers = 0;
+
 async function readOne(item: FileItem, password?: string): Promise<boolean> {
   try {
     // pdf.js may take ownership of the buffer, so keep our own copy for password retries.
-    const lines = await readPdf(item.data.slice(), { pdfjs: lib, password });
+    const lines = await readPdf(item.data.slice(), { pdfjs: lib, password, ocr: scans.ocr });
     statements.push({ name: item.name, lines, result: parseLines(lines, globalOptions()) });
     return true;
   } catch (err) {
@@ -131,6 +138,7 @@ async function readOne(item: FileItem, password?: string): Promise<boolean> {
       const pw = await askPassword(item.name, err.reason);
       return pw === null ? false : readOne(item, pw);
     }
+    if (err instanceof ScanReaderError) scanReaderFailed = true;
     console.error(err);
     return false;
   }
@@ -147,6 +155,8 @@ async function addFiles(items: FileItem[], replace: boolean) {
     resetOptions();
   }
   const failed: string[] = [];
+  readers++;
+  scanReaderFailed = false;
   let skipped = 0;
   for (const [i, item] of pdfs.entries()) {
     if (statements.some((s) => s.name === item.name)) {
@@ -156,8 +166,9 @@ async function addFiles(items: FileItem[], replace: boolean) {
     setStatus(pdfs.length > 1 ? `Reading ${i + 1} of ${pdfs.length}: ${item.name}…` : 'Reading your statement…');
     if (!(await readOne(item))) failed.push(item.name);
   }
+  if (--readers === 0) void scans.close();
   setStatus(
-    [failed.length ? `Couldn’t read: ${failed.join(', ')}.` : '', skipped ? `${skipped} file(s) were already added.` : '']
+    [failed.length ? `Couldn’t read: ${failed.join(', ')}.` : '', scanReaderFailed ? 'The scan reader didn’t load. Check your connection and try again.' : '', skipped ? `${skipped} file(s) were already added.` : '']
       .filter(Boolean)
       .join(' '),
     failed.length > 0,
@@ -303,6 +314,7 @@ function render() {
 
   const dateLabel = { DMY: 'DD/MM', MDY: 'MM/DD', YMD: 'YYYY-MM-DD' }[meta.dateOrder];
   $('detected').textContent = [
+    statements.some((s) => s.result.meta.scannedPages) ? 'Scan' : null,
     meta.accountType === 'card' ? 'Credit card' : null,
     meta.currency ?? '—',
     dateLabel,
@@ -361,13 +373,13 @@ function renderFigures(txs: Transaction[], meta: ParseResult['meta'], count: num
 }
 
 /** Do the balances printed on this statement confirm what was read? */
-function checkState({ balanceCheck: { checked, matched, total } }: ParseResult['meta']): 'ok' | 'bad' | 'unknown' {
+function checkState({ balanceCheck: { checked, matched, total, unconfirmed } }: ParseResult['meta']): 'ok' | 'bad' | 'unknown' {
   if (matched < checked || total?.matched === false) return 'bad';
-  return checked > 0 || total ? 'ok' : 'unknown';
+  return !unconfirmed && (checked > 0 || total) ? 'ok' : 'unknown';
 }
 
 function renderVerdict(meta: ParseResult['meta']) {
-  const { checked, matched, total } = meta.balanceCheck;
+  const { checked, matched, total, unconfirmed } = meta.balanceCheck;
   const card = meta.accountType === 'card';
   let tone: 'ok' | 'warn' | 'neutral';
   let word: string;
@@ -385,7 +397,7 @@ function renderVerdict(meta: ParseResult['meta']) {
     word = all ? 'BALANCED' : confirmed ? 'PARTLY' : 'UNVERIFIED';
     detail = all
       ? `The balances add up in all ${statements.length} statements, so every amount and its sign is confirmed.`
-      : `The balances confirm ${confirmed} of ${statements.length} statements. The others print no balances to check against.`;
+      : `The balances confirm ${confirmed} of ${statements.length} statements. The others have amounts that no balance confirms.`;
   } else if (total && !total.matched) {
     tone = 'warn';
     word = 'CHECK ROWS';
@@ -398,6 +410,10 @@ function renderVerdict(meta: ParseResult['meta']) {
     detail = card
       ? 'Previous balance, payments and purchases add up to the new balance to the cent, so every amount and its sign is confirmed.'
       : 'Opening balance plus every transaction equals the closing balance to the cent, so every amount and its sign is confirmed.';
+  } else if (checked > 0 && matched === checked && unconfirmed) {
+    tone = 'neutral';
+    word = 'PARTLY';
+    detail = `The running balances add up, but ${unconfirmed === 1 ? 'one amount has' : `${unconfirmed} amounts have`} no balance before or after to confirm ${unconfirmed === 1 ? 'it' : 'them'}.`;
   } else if (checked > 0 && matched === checked) {
     tone = 'ok';
     word = 'BALANCED';
@@ -410,6 +426,9 @@ function renderVerdict(meta: ParseResult['meta']) {
     tone = 'neutral';
     word = 'UNVERIFIED';
     detail = 'No running balance to check against, so amounts couldn’t be cross-checked.';
+  }
+  if (statements.some((s) => s.result.meta.scannedPages)) {
+    detail += ' This was read from a scan: balances can’t check dates and descriptions, so give those a quick look.';
   }
   const label = statements.length > 1 ? `${confirmed}/${statements.length}` : checked > 0 ? `${matched}/${checked}` : total?.matched ? 'TOTAL' : '—';
   $('verdict').className = `verdict ${tone}`;

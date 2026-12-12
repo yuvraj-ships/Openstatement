@@ -1,4 +1,5 @@
 import type { ParseOptions, ParseResult, TextCell, TextLine } from './types.js';
+import { type OcrEngine, type OcrSource, ocrLines } from './ocr.js';
 import { parseLines } from './parse.js';
 
 /**
@@ -17,6 +18,8 @@ interface PdfDocumentLike {
   getPage(n: number): Promise<{
     getViewport(o: { scale: number }): { height: number };
     getTextContent(): Promise<{ items: unknown[] }>;
+    /** Empty for a blank page. */
+    getOperatorList(): Promise<{ fnArray: number[] }>;
   }>;
   destroy?: () => Promise<void> | void;
 }
@@ -39,10 +42,12 @@ export class PdfPasswordError extends Error {
 export interface ReadPdfOptions {
   pdfjs: PdfJsLike;
   password?: string;
+  /** Reads pages that are pictures (scans). See `tesseractOcr`. Never called for pages with text. */
+  ocr?: OcrEngine;
 }
 
 /** Extract positioned text lines from a PDF. */
-export async function readPdf(data: Uint8Array | ArrayBuffer, { pdfjs, password }: ReadPdfOptions): Promise<TextLine[]> {
+export async function readPdf(data: Uint8Array | ArrayBuffer, { pdfjs, password, ocr }: ReadPdfOptions): Promise<TextLine[]> {
   const bytes = data instanceof Uint8Array ? new Uint8Array(data) : new Uint8Array(data);
   let doc: PdfDocumentLike;
   try {
@@ -67,6 +72,15 @@ export async function readPdf(data: Uint8Array | ArrayBuffer, { pdfjs, password 
       const height = page.getViewport({ scale: 1 }).height;
       const content = await page.getTextContent();
       const items = (content.items as TextItem[]).filter((i) => typeof i.str === 'string' && i.str.trim() !== '');
+      // A scan has no text, or only a stamp such as "Page 1" added by the scanner.
+      const letters = items.reduce((n, i) => n + i.str.replace(/\s/g, '').length, 0);
+      if (ocr && letters < 20 && (await page.getOperatorList()).fnArray.length > 0) {
+        const found = ocrLines(await ocr(page as unknown as OcrSource, { page: p, pages: doc.numPages }), p);
+        if (found.length) {
+          lines.push(...found);
+          continue;
+        }
+      }
       lines.push(...groupLines(items, height, p));
     }
   } finally {

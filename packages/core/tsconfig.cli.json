@@ -3,5 +3,5 @@
   "compilerOptions": {
     "types": ["node"]
   },
-  "include": ["src/cli", "test/cli.test.ts", "tsup.cli.config.ts"]
+  "include": ["src/cli", "test/cli.test.ts", "test/ocr.test.ts", "tsup.cli.config.ts"]
 }

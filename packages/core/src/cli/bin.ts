@@ -1,3 +1,4 @@
+import { loadScanReader } from './ocr.js';
 import { loadPdfJs } from './pdfjs.js';
 import { EXIT, run } from './run.js';
 
@@ -54,6 +55,10 @@ if (major < 22 || (major === 22 && minor < 13)) {
     color: !!process.stderr.isTTY && !process.env.NO_COLOR,
     version: __VERSION__,
     loadPdfJs,
+    loadScanReader,
     askPassword,
   });
+  // A scan reader that failed to start can leave a thread behind that keeps the command open.
+  // Let everything that was printed get through first.
+  process.stdout.write('', () => process.stderr.write('', () => process.exit()));
 }

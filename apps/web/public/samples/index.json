@@ -8,6 +8,14 @@
     "description": "Purchases without a sign, payments with a minus, checked against the new balance"
   },
   {
+    "id": "uk-scanned",
+    "file": "uk-scanned.pdf",
+    "country": "GB",
+    "currency": "GBP",
+    "title": "Harbour Bank (scanned paper)",
+    "description": "A crooked, grainy scan with no text in it, read on your device and checked against the balances"
+  },
+  {
     "id": "us-signed-amounts",
     "file": "us-signed-amounts.pdf",
     "country": "US",
